@@ -10,13 +10,10 @@ const GEAR_SVG = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 1
 
 /* ---------------- 상태 ---------------- */
 const ANTE_PRESETS = [
-  { money: 1000, point: 10 },
-  { money: 5000, point: 50 },
-  { money: 10000, point: 100 },
-  { money: 50000, point: 500 }
+  { money: 10000000, point: 100 }
 ];
 const ITEM_MAX = 5;
-function antePoint(money) { const p = ANTE_PRESETS.find(x => x.money === money); return p ? p.point : 50; }
+function antePoint(money) { const p = ANTE_PRESETS.find(x => x.money === money); return p ? p.point : 100; }
 function fmtN(n) { return Number(n).toLocaleString('ko-KR'); }
 const FLOOR_SLOT_COUNT = 12;
 const HAND_SLOT_COUNT = 10;
@@ -24,7 +21,7 @@ const FREE_CHARGE_MAX = 3;
 const FREE_CHARGE_KEY = 'tajja_free_charge_v1';
 const G = {
   mode: 'matgo', players: [], floor: [], deck: [], turn: 0, busy: true, round: 1, roundMult: 1, pendingMult: null,
-  pointValue: 50, startMoney: 5000,
+  pointValue: 100, startMoney: 10000000,
   goCount: [], lastGoScore: [], mult: [], shaken: new Set(), beokkBy: {}, lastTaker: null,
   bombBy: {}, shakeBy: {}, items: { undo: ITEM_MAX, peek: ITEM_MAX }, undoStack: [],
   roundOver: true, viewSeat: 0, turnStart: false, drawn: null, just: new Set(), token: 0,
@@ -34,7 +31,7 @@ const G = {
   /* ---- 2단계 웹 멀티(서버 권한형)용 확장 필드 ---- */
   online: false, onlineReady: [false, false], pending: null
 };
-const Lobby = { pick: 'tiger', ante: 5000 };
+const Lobby = { pick: 'tiger', ante: 10000000 };
 
 /* ---------------- 무료 충전 (오링 시 하루 3회) ---------------- */
 function todayKey(d = new Date()) {

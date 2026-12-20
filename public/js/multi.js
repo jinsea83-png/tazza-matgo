@@ -12,7 +12,12 @@
 
   const SESSION_KEY = 'tajja_simple_session_v1';
   const NAME_KEY = 'tajja_simple_name_v1';
-  const ML = { name: '', ante: 5000, itemsOn: true, code: '' };
+  const MONEY_KEY = 'tajja_simple_money_v1';     // 내 보유 판돈 (기본 1,000만 냥)
+  const FREE_KEY = 'tajja_simple_free_v1';       // 하루 3회 무료 충전 사용 횟수 (로비·인게임 공통)
+  const DEFAULT_MONEY = 10000000;
+  const MONEY_MAX = 1000000000000;
+  const FREE_MAX = 3;
+  const ML = { name: '', money: DEFAULT_MONEY, code: '' };
   const O = {
     seat: 0, code: null, token: null, room: null, screen: 'lobby',
     queue: [], draining: false, pending: null, state: null,
@@ -35,9 +40,44 @@
     return c;
   }
 
-  /* ---------------- 저장(이름 · 재접속) ---------------- */
+  /* ---------------- 저장(이름 · 보유 판돈 · 무료 충전 · 재접속) ---------------- */
   function loadName() { try { return String(localStorage.getItem(NAME_KEY) || ''); } catch (e) { return ''; } }
   function saveName(v) { try { localStorage.setItem(NAME_KEY, String(v == null ? '' : v)); } catch (e) { } }
+  function clampMoney(n) { const x = Math.floor(Number(n)); if (!Number.isFinite(x)) return 0; return Math.max(0, Math.min(MONEY_MAX, x)); }
+  function loadMoney() {
+    try {
+      const raw = localStorage.getItem(MONEY_KEY);
+      if (raw === null || raw === '') return DEFAULT_MONEY;
+      const n = Number(raw);
+      if (!Number.isFinite(n)) return DEFAULT_MONEY;
+      return Math.max(0, Math.min(MONEY_MAX, Math.floor(n)));
+    } catch (e) { return DEFAULT_MONEY; }
+  }
+  function todayStr() { const k = new Date(Date.now() + 9 * 3600 * 1000); return k.toISOString().slice(0, 10); }
+  function loadFree() {
+    try {
+      const st = JSON.parse(localStorage.getItem(FREE_KEY) || 'null');
+      if (st && st.date === todayStr()) return { date: st.date, used: Math.max(0, Math.min(FREE_MAX, st.used | 0)) };
+    } catch (e) { }
+    return { date: todayStr(), used: 0 };
+  }
+  function saveFreeUsed(used) { const u = Math.max(0, Math.min(FREE_MAX, used | 0)); try { localStorage.setItem(FREE_KEY, JSON.stringify({ date: todayStr(), used: u })); } catch (e) { } return u; }
+  function freeRemaining() { return FREE_MAX - loadFree().used; }
+  function syncFreeFromServer(freeLeft) {
+    if (typeof freeLeft !== 'number') return;
+    const srvUsed = Math.max(0, Math.min(FREE_MAX, FREE_MAX - freeLeft));
+    const cur = loadFree();
+    if (srvUsed > cur.used) saveFreeUsed(srvUsed);   // 서버가 확인한 사용 횟수보다 적게 세지 않는다
+  }
+  function moneyShort(n) { return (n >= 10000 && n % 10000 === 0) ? '(' + fmtN(n / 10000) + '만 냥)' : ''; }
+  function updateMoneyUI() {
+    const mEl = $('#mpMoney'); if (mEl) mEl.textContent = fmtN(ML.money) + '냥';
+    const mSub = $('#mpMoneyMan'); if (mSub) mSub.textContent = moneyShort(ML.money);
+    const w = $('#sbWallet'); if (w) w.classList.toggle('broke', ML.money <= 0);
+    const fr = $('#sbLobbyFree'); if (fr) fr.hidden = ML.money > 0;
+    const frn = $('#sbLobbyFreeNote'); if (frn) frn.textContent = '오늘 남은 무료 충전 ' + freeRemaining() + '/3회';
+  }
+  function saveMoney(v) { ML.money = clampMoney(v); try { localStorage.setItem(MONEY_KEY, String(ML.money)); } catch (e) { } updateMoneyUI(); }
   function saveSession() { try { localStorage.setItem(SESSION_KEY, JSON.stringify({ code: O.code, token: O.token })); } catch (e) { } }
   function loadSession() { try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (e) { return null; } }
   function clearSession() { try { localStorage.removeItem(SESSION_KEY); } catch (e) { } }
@@ -102,6 +142,9 @@
         O.joinPending = null; O.joinError = ''; hideAutoJoin();
         if (m.you && m.you.token) { O.token = m.you.token; O.seat = m.you.seat; saveSession(); }
         else if (m.you) { O.seat = m.you.seat; }
+        // 서버가 반영한 내 보유 판돈을 기기에 그대로 동기화
+        const meP = (m.room.players || []).find(p => p.seat === O.seat);
+        if (meP && typeof meP.money === 'number' && meP.money !== ML.money) saveMoney(meP.money);
         O.screen = 'room';
         show('screen-room');
         renderRoom();
@@ -165,44 +208,74 @@
   function renderLobby() {
     if (!$('#screen-lobby')) return;
     const nm = $('#mpName'); if (nm && document.activeElement !== nm) nm.value = ML.name;
-    const ap = $('#mpAntePresets');
-    if (ap) ap.innerHTML = ANTE_PRESETS.map(p => `<button class="ante-btn${p.money === ML.ante ? ' selected' : ''}" data-act="mp-ante" data-ante="${p.money}"><b>${fmtN(p.money)}<small>냥</small></b><span>점당 ${p.point}냥</span></button>`).join('');
-    const asum = $('#mpAnteSummary');
-    if (asum) asum.innerHTML = `시작 판돈 <b>${fmtN(ML.ante)}냥</b> · 1점당 <b>${antePoint(ML.ante)}냥</b> · 두 사람이 같은 판돈으로 시작해요`;
-    const itemsOn = ML.itemsOn !== false;
-    const tg = $('#mpItemsToggle'); if (tg) tg.classList.toggle('on', itemsOn);
-    const itx = $('#mpItemsTxt'); if (itx) itx.textContent = itemsOn ? '켜기' : '끄기';
+    ML.money = loadMoney();
+    updateMoneyUI();
     const note = $('#mpInviteNote');
     if (note) {
       if (O.joinError) { note.className = 'sb-join-note warn'; note.textContent = O.joinError; }
+      else if (ML.money <= 0) { note.className = 'sb-join-note warn'; note.textContent = '보유 판돈이 0냥이에요 · 위 [🎁 무료 충전]을 먼저 눌러 주세요'; }
       else { note.className = 'sb-join-note'; note.textContent = '초대 링크를 받았으면 링크만 누르면 바로 들어가요'; }
     }
   }
   function renderMultiLobby() { renderLobby(); }
 
+  /* 오링(0냥) 검사: 충전 없이 방 만들기·입장을 시도하면 충전 안내 */
+  function ensureMoney() {
+    if (loadMoney() > 0) return true;
+    O.joinError = '보유 판돈이 0냥이에요 · 위 [🎁 무료 충전]을 먼저 눌러 주세요';
+    renderLobby();
+    toast('보유 판돈이 0냥이에요 · [🎁 무료 충전]을 먼저 눌러 주세요');
+    const fr = $('#sbLobbyFree'); if (fr) { fr.classList.remove('pulse'); void fr.offsetWidth; fr.classList.add('pulse'); }
+    return false;
+  }
+
+  /* 로비에서 바로 오링 무료 충전 (하루 3회 · 1,000만 냥 · 로비·인게임 공통 횟수) */
+  function lobbyFreeCharge() {
+    const st = loadFree();
+    if (st.used >= FREE_MAX) { toast('오늘 무료 충전 3회를 모두 사용했어요'); renderLobby(); return false; }
+    Sound.resume(); Sound.sfxClick();
+    saveFreeUsed(st.used + 1);
+    saveMoney(DEFAULT_MONEY);
+    O.joinError = '';
+    toast('무료 충전 완료! 10,000,000냥으로 충전했어요 (오늘 ' + (FREE_MAX - st.used - 1) + '/3회 남음)');
+    renderLobby();
+    // 초대 링크(?room=XXXX)로 들어온 참이었다면 충전 직후 바로 자동 입장 재시도
+    if (O.urlRoom && O.screen === 'lobby' && !O._autoJoinTried) attemptAutoJoin(O.urlRoom);
+    return true;
+  }
+
   function createRoom() {
     Sound.resume(); Sound.sfxClick();
+    if (!ensureMoney()) return;
     O.joinError = '';
-    send({ type: 'createRoom', name: ML.name, ante: ML.ante, allowItems: ML.itemsOn !== false });
+    send({ type: 'createRoom', name: ML.name, money: loadMoney(), freeUsed: loadFree().used });
   }
 
   function onJoinClick() {
     const cd = $('#mpCode'); const code = ((cd && cd.value) || '').replace(/\D/g, '').slice(0, 4);
     if (code.length !== 4) { toast('4자리 입장 코드를 입력해 주세요'); return; }
+    if (!ensureMoney()) return;
     Sound.resume(); Sound.sfxClick();
     O.joinError = ''; ML.code = code;
     O.joinPending = { code, mode: 'manual' };
-    send({ type: 'joinRoom', code, name: ML.name });
+    send({ type: 'joinRoom', code, name: ML.name, money: loadMoney(), freeUsed: loadFree().used });
   }
 
   function attemptAutoJoin(code) {
+    if (loadMoney() <= 0) {
+      ML.code = code; const cd = $('#mpCode'); if (cd) cd.value = code;
+      O.joinError = '보유 판돈이 0냥이에요 · [🎁 무료 충전]을 누른 뒤 다시 입장해 주세요';
+      renderLobby();
+      toast('보유 판돈이 0냥이에요 · [🎁 무료 충전]을 먼저 눌러 주세요');
+      return;
+    }
     O._autoJoinTried = true;
     ML.code = code; O.joinError = '';
     const cd = $('#mpCode'); if (cd) cd.value = code;
     O.joinPending = { code, mode: 'invite' };
     showAutoJoin('방에 들어가는 중…', '입장 코드 ' + code + ' · 잠시만 기다려 주세요');
     ensureSocket().then(() => {
-      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'joinRoom', code, name: ML.name }));
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'joinRoom', code, name: ML.name, money: loadMoney(), freeUsed: loadFree().used }));
       else { hideAutoJoin(); O.joinPending = null; toast('서버에 연결할 수 없어요'); }
     }).catch(() => { hideAutoJoin(); O.joinPending = null; toast('서버에 연결할 수 없어요'); });
   }
@@ -230,12 +303,13 @@
       const card = (p, isMe) => `<div class="rp-card${isMe ? ' me' : ''}" data-rp-seat="${p.seat}">
           <div class="rp-name">${esc(p.name)} ${isMe ? '<span class="rp-badge me">나</span>' : ''}</div>
           <div class="rp-sub">${p.seat === 0 ? '<span class="rp-badge host">방장</span>' : '<span class="rp-badge guest">손님</span>'}${p.connected ? '' : ' <span class="rp-badge off">연결 끊김</span>'}</div>
+          ${typeof p.money === 'number' ? `<div class="rp-money">${fmtN(p.money)}냥</div>` : ''}
         </div>`;
       const oppCard = opp ? card(opp, false) : `<div class="rp-card empty" id="roomOppEmpty">상대를 기다리는 중…<br>초대 링크를 복사해 보내 보세요</div>`;
       playersEl.innerHTML = card(me, true) + '<div class="rp-vs">VS</div>' + oppCard;
     }
     const metaEl = $('#roomMeta');
-    if (metaEl) metaEl.innerHTML = `시작 판돈 <b>${fmtN(room.ante)}냥</b> · 1점당 <b>${fmtN(room.pointValue)}냥</b> · 아이템 <b>${room.allowItems ? '켜짐' : '꺼짐'}</b>`;
+    if (metaEl) metaEl.innerHTML = `점당 <b>${fmtN(room.pointValue)}냥</b> 고정 · 각자 보유 판돈으로 대국해요`;
 
     const stEl = $('#roomStatus');
     let status = '', warn = false, big = false;
@@ -289,6 +363,12 @@
   function applySnap(s) {
     if (!s) return;
     if (typeof s.mySeat === 'number' && s.mySeat >= 0 && s.mySeat <= 1) O.seat = s.mySeat;   // 재접속(resync)도 서버가 알려준 내 자리로
+    // 서버가 내려준 내 최신 보유 판돈을 기기(localStorage)에 즉시 저장 (정산·무료 충전 반영)
+    if (Array.isArray(s.money) && typeof s.money[O.seat] === 'number') {
+      const v = Math.max(0, Math.floor(s.money[O.seat]));
+      if (loadMoney() !== v) saveMoney(v);
+    }
+    if (typeof s.freeLeft === 'number') syncFreeFromServer(s.freeLeft);   // 무료 충전 횟수 로비·인게임 공통 동기화
     const me = O.seat, opp = 1 - me;
     G.online = true; G.mode = 'matgo';
     G.round = s.round; G.roundMult = s.roundMult; G.pendingMult = s.pendingMult;
@@ -544,6 +624,12 @@
       const viaText = ({ stop: '스톱!', exhaust: '판 종료 승리', chongtong: '총통!' })[st.via] || '승리';
       const itemsHTML = (st.items && st.items.length) ? st.items.map(it => `<span class="go-chip${it.name === '고도리' || it.name === '광' ? ' goldc' : ''}">${it.name} <b>+${it.pts}</b></span>`).join('') : '<span class="go-chip">족보 없음 <b>0</b></span>';
       const calc = `총 <b>${st.finalScore}점</b> <span>(기본 ${st.raw}점${st.gc ? ' · ' + st.go.desc + ' → ' + st.go.score + '점' : ''}${K > 1 ? ' × ' + K + '배' : ''})</span> <em>× 점당 ${st.unit}냥</em>`;
+      // 소지 금액 한도 정산(올인): 계산 금액보다 보유 판돈이 적어 실제 보유액만 정산된 경우
+      const allInLoser = (st.losers || []).find(l => l.allIn);
+      const allInHTML = allInLoser
+        ? `<div class="stl-allin">💥 올인 한도 정산! 계산 ${fmtN(allInLoser.calcPay)}냥 중 보유 판돈이 적어 실제 ${fmtN(allInLoser.pay)}냥만 정산됐어요${allInLoser.seat === me ? ' · 내 보유 0냥' : ''}</div>`
+        : '';
+      const meAllIn = !!(meLose && meLose.allIn);
       const meBroke = G.players[me].money <= 0;
       const oppBroke = G.players[other].money <= 0;
       const brokeHTML = meBroke ? `<div class="stl-broke">💸 오링! 판돈이 0냥이 되었어요</div>` : '';
@@ -562,7 +648,8 @@
         <div class="stl-stamps">${stampsHTML(settlementStamps(st))}</div>
         <div class="stl-chips">${itemsHTML}</div>
         <div class="stl-calc">${calc}</div>
-        <div class="stl-amount ${isWin ? 'plus' : 'minus'}">${isWin ? '+' : '-'}${fmtN(mePay)}냥</div>
+        <div class="stl-amount ${isWin ? 'plus' : 'minus'}${meAllIn ? ' allin' : ''}">${isWin ? '+' : '-'}${fmtN(mePay)}냥${meAllIn ? '<small class="allin-tag">올인 한도</small>' : ''}</div>
+        ${allInHTML}
         <div class="stl-money">
           <span class="${isWin ? 'win' : ''}">${esc(myName)} <b>${fmtN(G.players[me].money)}냥</b></span>
           <span class="${!isWin ? 'win' : ''}">${esc(oppName)} <b>${fmtN(G.players[other].money)}냥</b> <i>(${otherDelta >= 0 ? '+' : '-'}${fmtN(Math.abs(otherDelta))}냥)</i></span>
@@ -697,8 +784,9 @@
   function init() {
     const gear = document.querySelector('#screen-room [data-act="open-settings"]'); if (gear) gear.innerHTML = GEAR_SVG;
 
-    // 저장된 이름 자동 채움
+    // 저장된 이름·보유 판돈 자동 채움 (보유 판돈 최초 기본값 1,000만 냥)
     ML.name = loadName();
+    ML.money = loadMoney();
     const nm = $('#mpName');
     if (nm) {
       nm.value = ML.name;
@@ -741,13 +829,7 @@
       const el = e.target.closest('[data-act]');
       if (!el) return;
       const a = el.dataset.act;
-      if (a === 'mp-ante') {
-        if (el.disabled) return;
-        ML.ante = +el.dataset.ante; Sound.sfxClick(); renderLobby();
-      }
-      else if (a === 'mp-toggle-items') {
-        ML.itemsOn = ML.itemsOn === false; Sound.sfxClick(); renderLobby();
-      }
+      if (a === 'lobby-free-charge') { lobbyFreeCharge(); }
       else if (a === 'room-create') { createRoom(); }
       else if (a === 'room-join') { onJoinClick(); }
       else if (a === 'room-start') { Sound.resume(); Sound.sfxClick(); send({ type: 'start' }); }
@@ -770,7 +852,8 @@
   window.Multi = {
     isMultiLobby, isOnlineGame, inOnlineContext, play, answerShake, choose, gostop, setKukjin, peek, nextRound, freeCharge, denied, toggleItems, leaveRoom, returnToLobby,
     createRoom, onJoinClick, attemptAutoJoin, cancelAutoJoin, renderLobby, renderMultiLobby, renderRoom, copyText, _showSettle: showOnlineSettle,
-    _state: O, _ML: ML, _NAME_KEY: NAME_KEY
+    lobbyFreeCharge, loadMoney, saveMoney, loadFree,
+    _state: O, _ML: ML, _NAME_KEY: NAME_KEY, _MONEY_KEY: MONEY_KEY, _FREE_KEY: FREE_KEY
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();

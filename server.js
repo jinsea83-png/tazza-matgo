@@ -37,13 +37,29 @@ function cleanName(s, dflt) {
   const v = String(s == null ? '' : s).replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 10);
   return v || dflt;
 }
-function validAnte(a) { return engine.ANTE_PRESETS.some(x => x.money === a); }
+/* 클라이언트(localStorage)가 보내온 보유 판돈 안전 검증: 정수 · 0 이상 · 상한(1조 냥) 이하 */
+function validMoney(v) {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.min(engine.MONEY_MAX, Math.floor(n)));
+}
+/* 클라이언트 localStorage와 공유하는 오늘 무료 충전 사용 횟수 (0~3) */
+function validFreeUsed(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(engine.FREE_CHARGE_MAX, Math.floor(n)));
+}
+function initFree(used) {
+  const u = validFreeUsed(used);
+  return u > 0 ? { date: engine.todayKey(), used: u } : null;
+}
 
 function roomPublic(room) {
   return {
     code: room.code, ante: room.ante, pointValue: room.pointValue, allowItems: room.allowItems, status: room.status,
     round: room.g ? room.g.round : 0, hostSeat: 0,
-    players: room.players.map(p => ({ seat: p.seat, name: p.name, connected: !!p.connected }))
+    players: room.players.map(p => ({ seat: p.seat, name: p.name, connected: !!p.connected, money: p.money }))
   };
 }
 function roomInfo(room) {
@@ -118,15 +134,18 @@ function handleMessage(ws, msg) {
     /* ---- 방 만들기 (방장 = seat 0 · 이름 비우면 '방장') ---- */
     case 'createRoom': {
       if (room && me) handleLeave(ws, room, me, true);
-      const ante = validAnte(+msg.ante) ? +msg.ante : 5000;
+      // 판돈 규격은 점당 100냥 · 보유 판돈은 클라이언트 localStorage 값(기본 1,000만 냥)
+      const money = validMoney(msg.money);
+      if (money === 0) { send(ws, { type: 'error', code: 'BROKE', message: '보유 판돈이 0냥이에요 · 무료 충전 후 다시 시도해 주세요' }); return; }
+      const start = engine.START_MONEY;
       const r = {
         code: code4(), createdAt: Date.now(), updatedAt: Date.now(), status: 'waiting',
-        ante, startMoney: ante, pointValue: engine.antePoint(ante), allowItems: msg.allowItems !== false,
+        ante: start, startMoney: start, pointValue: engine.POINT_VALUE, allowItems: true,
         players: [], g: null
       };
       const host = {
         token: randToken(), name: cleanName(msg.name, '방장'), seat: 0, ws: null, connected: true,
-        money: ante, free: null
+        money: money == null ? start : money, free: initFree(msg.freeUsed)
       };
       r.players.push(host); rooms.set(r.code, r); bind(ws, r, host);
       send(ws, { type: 'room', room: roomPublic(r), you: { seat: 0, token: host.token, name: host.name }, created: true });
@@ -150,26 +169,22 @@ function handleMessage(ws, msg) {
       }
       if (r.status !== 'waiting') { send(ws, { type: 'error', code: 'IN_PROGRESS', message: '이미 게임이 시작된 방이에요' }); return; }
       if (r.players.length >= 2) { send(ws, { type: 'error', code: 'ROOM_FULL', message: '방이 이미 가득 찼어요' }); return; }
+      // 입장하는 사람의 보유 판돈(localStorage 값 · 기본 1,000만 냥)과 오늘 무료 충전 사용 횟수를 좌석에 반영
+      const money = validMoney(msg.money);
+      if (money === 0) { send(ws, { type: 'error', code: 'BROKE', message: '보유 판돈이 0냥이에요 · 무료 충전 후 다시 시도해 주세요' }); return; }
       const guest = {
         token: randToken(), name: cleanName(msg.name, '손님'), seat: 1, ws: null, connected: true,
-        money: r.startMoney, free: null
+        money: money == null ? engine.START_MONEY : money, free: initFree(msg.freeUsed)
       };
       r.players.push(guest); bind(ws, r, guest);
       broadcastRoom(r);
       return;
     }
 
-    /* ---- 대기실: 이름 변경 / 방 설정(방장) ---- */
+    /* ---- 대기실: 이름 변경 (판돈·아이템은 고정 규칙) ---- */
     case 'roomUpdate': {
       if (!room || !me || room.status !== 'waiting') return;
       if (msg.name !== undefined) me.name = cleanName(msg.name, me.seat === 0 ? '방장' : '손님');
-      if (me.seat === 0) {
-        if (msg.ante !== undefined && validAnte(+msg.ante)) {
-          room.ante = +msg.ante; room.startMoney = room.ante; room.pointValue = engine.antePoint(room.ante);
-          room.players.forEach(p => { p.money = room.startMoney; });
-        }
-        if (typeof msg.allowItems === 'boolean') room.allowItems = msg.allowItems;
-      }
       room.updatedAt = Date.now();
       broadcastRoom(room);
       return;

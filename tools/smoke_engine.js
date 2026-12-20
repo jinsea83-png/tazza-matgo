@@ -1,16 +1,18 @@
 /* 엔진 스모크 테스트: 두 명의 가상 플레이어로 수십 판을 무작위로 진행하며
    - 크래시/무한대기 없음, 카드 48장 보존, 점수/정산/국진/폭탄/흔들기 흐름 확인
+   - 고정 규칙 확인: 점당 100냥 · 기본/무료 충전 보유 판돈 1,000만 냥
+   - 각자 보유 판돈 반영 · 소지 금액 한도 정산(올인: 패자는 음수 없이 0냥, 승자는 실제 정산액만 획득)
    - redact() 결과에 상대 손패 키가 없는지 확인 (단, 그 카드가 이미 공개된 경우 제외) */
 'use strict';
 const engine = require('../engine');
 const assert = require('assert');
 
-function mkRoom(ante = 5000) {
+function mkRoom(money0 = engine.START_MONEY, money1 = engine.START_MONEY) {
   const room = {
-    code: '1234', status: 'waiting', ante, startMoney: ante, pointValue: engine.antePoint(ante), allowItems: true,
+    code: '1234', status: 'waiting', ante: engine.START_MONEY, startMoney: engine.START_MONEY, pointValue: engine.POINT_VALUE, allowItems: true,
     players: [
-      { token: 'a', name: '방장', seat: 0, connected: true, ready: true, money: ante, free: null },
-      { token: 'b', name: '손님', seat: 1, connected: true, ready: true, money: ante, free: null }
+      { token: 'a', name: '방장', seat: 0, connected: true, ready: true, money: money0, free: null },
+      { token: 'b', name: '손님', seat: 1, connected: true, ready: true, money: money1, free: null }
     ], g: null
   };
   return room;
@@ -26,9 +28,9 @@ function checkConservation(room) {
   const ks = allKeys(room).filter(k => !k.startsWith('bp:'));
   assert.strictEqual(ks.length, 48, 'card total ' + ks.length);
   assert.strictEqual(new Set(ks).size, 48, 'card unique');
-  // 돈 보존: 시작 자금 합 + 충전 = 현재 합
   const sum = room.players[0].money + room.players[1].money;
   assert(sum >= 0, 'money >= 0');
+  assert(room.players.every(p => p.money >= 0), 'no negative money');
 }
 function privacyCheck(room, seat) {
   const s = engine.snapshotFor(room, seat);
@@ -48,11 +50,39 @@ function privacyCheck(room, seat) {
 
 function rand(n) { return Math.floor(Math.random() * n); }
 
-const stats = { rounds: 0, settles: 0, nagari: 0, bombs: 0, shakes: 0, kukjin: 0, chooses: 0, gostops: 0, peeks: 0, maxSteps: 0 };
+const stats = { rounds: 0, settles: 0, nagari: 0, allIn: 0, bombs: 0, shakes: 0, kukjin: 0, chooses: 0, gostops: 0, peeks: 0, maxSteps: 0 };
+const checkedSt = new WeakSet();
+
+/* 방금 끝난 판의 정산을 직전 보유 판돈(before)과 대조한다 (같은 정산은 한 번만 검사) */
+function checkSettlement(room, before) {
+  const st = room.g && room.g.settlement;
+  if (!st || checkedSt.has(st)) return;
+  checkedSt.add(st);
+  if (st.nagari) { stats.nagari++; return; }
+  stats.settles++;
+  assert(typeof st.finalScore === 'number', 'settlement missing');
+  const after = room.players.map(p => p.money);
+  assert(after.every(m => m >= 0), 'money non-negative after settle');
+  assert.strictEqual(after[0] + after[1], before[0] + before[1], 'money conserved within round');
+  assert.strictEqual(st.unit, 100, 'point value fixed 100');
+  assert.strictEqual(st.per, st.finalScore * 100, 'per = finalScore × 100');
+  let paid = 0;
+  st.losers.forEach(l => {
+    assert.strictEqual(l.calcPay, st.per * l.mult, 'calcPay = per × mult');
+    const exp = Math.min(l.calcPay, Math.max(0, before[l.seat]));
+    assert.strictEqual(l.pay, exp, 'actualPay = min(calcPay, loser money)');
+    assert.strictEqual(l.allIn, l.calcPay > l.pay, 'allIn flag matches calcPay > actualPay');
+    assert.strictEqual(after[l.seat], before[l.seat] - l.pay, 'loser pays actualPay only');
+    if (l.allIn) { stats.allIn++; assert.strictEqual(after[l.seat], 0, 'all-in loser ends at exactly 0'); }
+    paid += l.pay;
+  });
+  assert.strictEqual(st.pot, paid, 'pot = sum actualPay');
+  assert.strictEqual(st.allIn, st.losers.some(l => l.allIn), 'st.allIn flag');
+  assert.strictEqual(after[st.winner], before[st.winner] + paid, 'winner receives actual pot');
+}
 
 function playOneRound(room, maxActions = 4000) {
   let actions = 0;
-  const seenPrompts = new Set();
   while (!room.g.roundOver && actions < maxActions) {
     actions++;
     const p = room.g.pending;
@@ -86,9 +116,11 @@ function playOneRound(room, maxActions = 4000) {
       stats.kukjin++;
       action = { act: 'kukjin', asPi: Math.random() < 0.5 };
     } else { throw new Error('unknown pending ' + p.type); }
+    const before = room.players.map(x => x.money);
     const res = engine.handleAction(room, seat, action);
     assert(res.ok, 'action failed: ' + JSON.stringify(res) + ' ' + JSON.stringify(action));
     checkConservation(room);
+    if (room.g.roundOver) checkSettlement(room, before);
     if (actions % 7 === 0) { privacyCheck(room, 0); privacyCheck(room, 1); }
     // 이벤트 스냅샷도 검사
     const evs = engine.takeEvents(room);
@@ -103,44 +135,62 @@ function playOneRound(room, maxActions = 4000) {
   return actions;
 }
 
-let seed = 12345;
 function main() {
+  // 고정 규칙 상수: 점당 100냥 · 기본/무료 충전 보유 판돈 1,000만 냥
+  assert.strictEqual(engine.START_MONEY, 10000000, 'START_MONEY 10,000,000');
+  assert.strictEqual(engine.FREE_CHARGE_AMOUNT, 10000000, 'FREE_CHARGE_AMOUNT 10,000,000');
+  assert.strictEqual(engine.POINT_VALUE, 100, 'POINT_VALUE 100');
+  assert.strictEqual(engine.antePoint(), 100, 'antePoint fixed 100');
+
   for (let game = 0; game < 30; game++) {
-    const room = mkRoom([1000, 5000, 10000, 50000][game % 4]);
+    // 기본은 둘 다 1,000만 냥 · 5판마다 작은 보유 판돈으로 올인 한도 정산 경로를 반드시 거친다
+    const room = (game % 5 === 4) ? mkRoom(100, 100) : mkRoom();
     room.allowItems = game % 3 !== 0;
     engine.startGame(room);
     privacyCheck(room, 0); privacyCheck(room, 1);
+    assert.strictEqual(room.pointValue, 100, 'room pointValue fixed 100');
+    const snap0 = engine.snapshotFor(room, 0), snap1 = engine.snapshotFor(room, 1);
+    assert.deepStrictEqual(snap0.money, [room.players[0].money, room.players[1].money], 'snapshot carries per-player money');
+    assert.deepStrictEqual(snap1.money, [room.players[0].money, room.players[1].money], 'snapshot same money for both seats');
+    assert.strictEqual(snap0.pointValue, 100);
+    // 첫 딜 직후 바로 정산(총통)된 경우 정산 객체는 대조 대상에서 제외하고 다음 판부터 대조한다
+    if (room.g.settlement) checkedSt.add(room.g.settlement);
+    engine.takeEvents(room);
     for (let round = 1; round <= 8; round++) {
+      if (round === 1) stats.rounds++;
       if (room.g.roundOver) {
-        // 정산 후: 오링인 쪽은 가끔 무료 충전(다음 판 준비까지), 아니면 둘 다 다음 판
+        // 정산 후: 오링인 쪽은 가끔 무료 충전(1,000만 냥 · 하루 3회), 아니면 둘 다 다음 판
         for (const pl of room.players) {
           if (room.g.roundOver && pl.money <= 0 && Math.random() < 0.6) {
+            const beforeFree = room.players.map(x => x.money);
             const r = engine.freeCharge(room, pl.seat);
             assert(r.ok || /모두 사용/.test(r.error || ''), JSON.stringify(r));
+            if (r.ok) assert.strictEqual(pl.money, engine.FREE_CHARGE_AMOUNT, 'free charge refills 10,000,000');
+            if (room.g.roundOver) {   // 충전으로 재대결이 시작되며 총통 정산이 끝난 경우: 충전 직후 보유액 기준으로 대조
+              const seed = beforeFree.slice(); seed[pl.seat] = engine.FREE_CHARGE_AMOUNT;
+              checkSettlement(room, seed);
+            }
           }
         }
         if (room.g.roundOver) {
+          const beforeNext = room.players.map(x => x.money);
           const r0 = engine.nextRound(room, 0);
           const r1 = room.g.roundOver ? engine.nextRound(room, 1) : { ok: true };
           assert(r0.ok && r1.ok, 'nextRound failed');
+          if (room.g.roundOver) checkSettlement(room, beforeNext);     // 다음 판 시작 직후 총통 정산
         } else {
           engine.nextRound(room, 1); // 무료 충전으로 한쪽이 이미 ready → 남은 쪽도 다음 판
+          if (room.g.roundOver) { engine.takeEvents(room); continue; }   // 재대결 시작 직후 총통 정산 → 다음 반복에서 진행
         }
       }
-      if (round === 1) stats.rounds++;
-      playOneRound(room);
       stats.rounds++;
-      if (room.g.nagari) stats.nagari++; else stats.settles++;
-      const st = room.g.settlement;
-      assert(st && (st.nagari || typeof st.finalScore === 'number'), 'settlement missing');
-      if (st && !st.nagari) {
-        const total = room.players.reduce((a, p) => a + p.money, 0);
-        assert(total >= 0, 'money non-negative');
-      }
+      playOneRound(room);
       // 대부분의 게임은 3판에서 정리
       if (game % 3 === 0 && round >= 3) break;
     }
   }
+  assert(stats.allIn > 0, 'all-in limited settlement path exercised: ' + stats.allIn);
+  assert(stats.settles > 0 && stats.nagari >= 0);
   console.log('SMOKE OK', stats);
   // 프라이버시 단언: 상대 손패가 redact 결과에 없음
   const room = mkRoom(); engine.startGame(room);

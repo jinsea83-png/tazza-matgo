@@ -19,42 +19,53 @@
   <!-- ============ 1. 초간단 로비 (2인 실시간 맞고 전용) ============ -->
   <section class="screen" id="screen-lobby">
     <div class="lobby-wrap sb-lobby">
-      <header class="lobby-top sb-top">
-        <div class="brand">
-          <div class="brand-fan">
-            <div class="fan-card hcard t-gwang" data-card="3:gwang"></div>
-            <div class="fan-card hcard" data-card="1:tti:h"></div>
-            <div class="fan-card hcard t-gwang" data-card="8:gwang"></div>
-          </div>
-          <div class="brand-text">
-            <div class="brand-title">
-              <h1 class="logo">타짜의 한판</h1>
-              <span class="age-seal">19+</span>
-            </div>
-            <p class="tagline">2인 실시간 맞고 · 링크만 누르면 바로 시작</p>
-          </div>
+      <header class="lobby-hero sb-top">
+        <div class="hero-fan" aria-hidden="true">
+          <div class="fan-card hcard" data-card="1:tti:h"></div>
+          <div class="fan-card hcard t-gwang" data-card="3:gwang"></div>
         </div>
-        <button class="icon-btn" data-act="open-settings" aria-label="설정"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94a7.14 7.14 0 0 0 0-1.88l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.61-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.5.5 0 0 0-.5-.42h-3.84a.5.5 0 0 0-.5.42l-.36 2.54c-.58.24-1.12.56-1.62.94l-2.39-.96a.5.5 0 0 0-.61.22L2.65 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.14 7.14 0 0 0 0 1.88l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .61.22l2.39-.96c.5.38 1.04.7 1.62.94l.36 2.54a.5.5 0 0 0 .5.42h3.84a.5.5 0 0 0 .5-.42l.36-2.54c.58-.24 1.12-.56 1.62-.94l2.39.96a.5.5 0 0 0 .61-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.2A3.2 3.2 0 1 1 15.2 12 3.2 3.2 0 0 1 12 15.2z"/></svg></button>
+        <div class="hero-text">
+          <div class="brand-title">
+            <h1 class="logo">타짜의 한판</h1>
+            <span class="age-seal">19+</span>
+          </div>
+          <div class="hero-sub"><i>◆</i><span>2인 실시간 맞고 · 링크로 바로 시작</span><i>◆</i></div>
+        </div>
+        <button class="icon-btn hero-gear" data-act="open-settings" aria-label="설정"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94a7.14 7.14 0 0 0 0-1.88l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.61-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.5.5 0 0 0-.5-.42h-3.84a.5.5 0 0 0-.5.42l-.36 2.54c-.58.24-1.12.56-1.62.94l-2.39-.96a.5.5 0 0 0-.61.22L2.65 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.14 7.14 0 0 0 0 1.88l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .61.22l2.39-.96c.5.38 1.04.7 1.62.94l.36 2.54a.5.5 0 0 0 .5.42h3.84a.5.5 0 0 0 .5-.42l.36-2.54c.58-.24 1.12-.56 1.62-.94l2.39.96a.5.5 0 0 0 .61-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.2A3.2 3.2 0 1 1 15.2 12 3.2 3.2 0 0 1 12 15.2z"/></svg></button>
       </header>
+      <div class="hero-ornament" aria-hidden="true"><i></i><span>◆</span><i></i></div>
 
       <main class="sb-main">
+        <!-- 내 보유 판돈 (localStorage 저장 · 최초 1,000만 냥 · 정산/충전마다 자동 저장) -->
+        <div class="sb-wallet" id="sbWallet">
+          <span class="w-ico">🪙</span>
+          <span class="w-label">내 보유 판돈</span>
+          <b id="mpMoney">10,000,000냥</b>
+          <small id="mpMoneyMan">(1,000만 냥)</small>
+        </div>
+
         <!-- 이름: 1개만 아주 크게 · localStorage 자동 저장 · 비워도 방장/손님 자동 -->
-        <section class="panel box sb-name-box">
+        <section class="lobby-card sb-name-box">
           <label class="sb-label" for="mpName">내 이름 <small>한 번 쓰면 다음부터 자동으로 채워져요 · 비워도 돼요</small></label>
           <input id="mpName" class="sb-name-input" type="text" maxlength="10" placeholder="이름 (비워 두면 방장 / 손님)" autocomplete="off" spellcheck="false" enterkeyhint="done">
         </section>
 
-        <!-- 새 방 만들기: 중심 버튼 -->
-        <section class="panel box sb-create-box">
+        <!-- 오링(0냥)일 때만 로비에서 바로 무료 충전 (하루 3회 · 1,000만 냥) -->
+        <section class="sb-free-panel" id="sbLobbyFree" hidden>
+          <div class="sb-free-title">💸 보유 판돈이 0냥이에요</div>
+          <button class="sb-free-btn" id="sbLobbyFreeBtn" data-act="lobby-free-charge"><span>🎁</span>무료 충전 (1,000만 냥)</button>
+          <div class="sb-free-note" id="sbLobbyFreeNote">오늘 남은 무료 충전 3/3회</div>
+        </section>
+
+        <!-- 새 방 만들기: 중심 버튼 (점당 100냥 고정 · 판돈 선택 없음) -->
+        <section class="lobby-card lobby-card-main sb-create-box">
           <h2 class="sb-title"><span class="step">1</span>새 방 만들기</h2>
-          <div class="ante-presets sb-ante" id="mpAntePresets"></div>
-          <div class="ante-summary sb-ante-sum" id="mpAnteSummary"></div>
-          <button class="items-toggle sb-items" id="mpItemsToggle" data-act="mp-toggle-items"><span>🎒 아이템 사용</span><b id="mpItemsTxt">켜기</b></button>
+          <div class="sb-create-info">점당 <b>100냥</b> 고정 · 내 보유 판돈으로 대국해요</div>
           <button class="start-btn sb-create-btn" id="sbCreateBtn" data-act="room-create"><span class="btn-ico">🏠</span>새 방 만들기</button>
         </section>
 
         <!-- 4자리 코드로 입장 -->
-        <section class="panel box sb-join-box">
+        <section class="lobby-card sb-join-box">
           <h2 class="sb-title"><span class="step">2</span>친구 방에 들어가기</h2>
           <div class="sb-join-row">
             <input id="mpCode" class="sb-code-input" type="tel" inputmode="numeric" maxlength="4" placeholder="4자리 코드" autocomplete="off" aria-label="4자리 입장 코드">
@@ -80,7 +91,7 @@
     <div class="room-inner sb-room-inner">
       <div class="room-panel panel sb-room-panel">
         <div class="room-head">
-          <div class="room-title">◆ 대기실 <span>2인 맞고</span></div>
+          <div class="room-title"><span class="rt-mark">◆</span> 대기실 <span>2인 맞고</span></div>
           <button class="icon-btn" data-act="open-settings" aria-label="설정"></button>
         </div>
         <div class="sb-room-code">

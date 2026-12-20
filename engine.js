@@ -26,13 +26,19 @@ const DECK48 = (() => {
 const CARD_BY_KEY = {};
 DECK48.forEach(c => { CARD_BY_KEY[c.key] = c; });
 
-const ANTE_PRESETS = [
-  { money: 1000, point: 10 }, { money: 5000, point: 50 }, { money: 10000, point: 100 }, { money: 50000, point: 500 }
-];
+/* ---------------- 판돈 고정 규칙 ----------------
+   - 점당 100냥 고정 · 각자 보유 판돈(기본 1,000만 냥)으로 대국 · 오링 시 하루 3회 1,000만 냥 무료 충전
+   - 판돈(안테) 선택은 없고, 보유 판돈은 각 플레이어의 기기에 저장된 값을 방 입장 시 받아 좌석별로 반영한다. */
+const START_MONEY = 10000000;          // 기본 보유 판돈 · 무료 충전 금액 (1,000만 냥)
+const FREE_CHARGE_AMOUNT = 10000000;   // 오링 무료 충전 금액 (1,000만 냥)
+const POINT_VALUE = 100;               // 점당 100냥 고정
+const FREE_CHARGE_MAX = 3;             // 하루 무료 충전 횟수
+const MONEY_MAX = 1000000000000;       // 보유 판돈 안전 상한 (1조 냥)
+const ANTE_PRESETS = [{ money: START_MONEY, point: POINT_VALUE }];
 const THRESHOLD = 7;
 const ROUND_ITEM_MAX = 3;
 
-function antePoint(money) { const p = ANTE_PRESETS.find(x => x.money === money); return p ? p.point : 50; }
+function antePoint() { return POINT_VALUE; }
 function card(k) { return CARD_BY_KEY[k]; }
 function monthOf(k) { const c = CARD_BY_KEY[k]; return c ? c.month : 0; }
 function isBombPassKey(k) { const c = CARD_BY_KEY[k]; return !!(c && c.bombPass); }
@@ -151,7 +157,7 @@ function rawSnap(room) {
     kukjinPi: g.kukjinPi.slice(), peekLeftArr: g.peekLeft.slice(), peekUsedArr: g.peekUsed.slice(),
     settlement: g.settlement ? JSON.parse(JSON.stringify(g.settlement)) : null,
     nagari: !!g.nagari, readyNext: g.readyNext.slice(),
-    freeLeftArr: room.players.map(p => { const today = todayKey(); const used = (p.free && p.free.date === today) ? p.free.used : 0; return Math.max(0, 3 - used); }),
+    freeLeftArr: room.players.map(p => { const today = todayKey(); const used = (p.free && p.free.date === today) ? p.free.used : 0; return Math.max(0, FREE_CHARGE_MAX - used); }),
     names: room.players.map(p => p.name), money: room.players.map(p => p.money)
   };
 }
@@ -642,10 +648,16 @@ function computeSettlement(room, winner, opts) {
     if (lb.yeolCount >= 7) flags.push({ key: 'meong', name: '멍따', mult: 2, note: '열 ' + lb.yeolCount + '장' });
     if ((g.goCount[i] || 0) > 0) flags.push({ key: 'go', name: '고박', mult: 2, note: '고 ' + g.goCount[i] + '회' });
     const pm = flags.reduce((a, f) => a * f.mult, 1);
-    losers.push({ seat: i, name: room.players[i].name, flags, mult: pm, share: per * pm, pay: per * pm, solo: false });
+    // 소지 금액 한도 정산(올인): 계산 금액이 상대 보유 판돈보다 크면 실제 보유액만 정산하고 패자는 정확히 0냥
+    const calcPay = per * pm;
+    const have = Math.max(0, Math.floor(room.players[i].money || 0));
+    const actualPay = Math.min(calcPay, have);
+    losers.push({ seat: i, name: room.players[i].name, flags, mult: pm, share: calcPay, calcPay, pay: actualPay, allIn: calcPay > actualPay, solo: false });
   });
+  const calcPot = losers.reduce((a, l) => a + l.calcPay, 0);
   const pot = losers.reduce((a, l) => a + l.pay, 0);
-  return { winner, items, raw, gc, go, multPlayer, multRound, finalScore, unit, per, losers, pot, soloSeat: -1, via: opts.via || 'stop', round: g.round };
+  const allIn = losers.some(l => l.allIn);
+  return { winner, items, raw, gc, go, multPlayer, multRound, finalScore, unit, per, losers, pot, calcPot, allIn, soloSeat: -1, via: opts.via || 'stop', round: g.round };
 }
 
 function* flowSettleWin(room, winner, opts) {
@@ -653,10 +665,9 @@ function* flowSettleWin(room, winner, opts) {
   g.roundOver = true; g.turnStart = false; g.drawn = null;
   const st = computeSettlement(room, winner, opts);
   g.settlement = st; g.nagari = false;
-  ev(room, 'settle', { winner, via: st.via, finalScore: st.finalScore, pot: st.pot });
-  room.players[winner].money += st.pot;
-  st.losers.forEach(l => { room.players[l.seat].money -= l.pay; });
-  room.players.forEach(p => { if (p.money < 0) p.money = 0; });   // 0냥 바닥 처리
+  ev(room, 'settle', { winner, via: st.via, finalScore: st.finalScore, pot: st.pot, calcPot: st.calcPot, allIn: st.allIn });
+  room.players[winner].money += st.pot;                                  // 실제 한도 정산 금액만 획득
+  st.losers.forEach(l => { room.players[l.seat].money = Math.max(0, room.players[l.seat].money - l.pay); });   // 패자는 음수 없이 정확히 0냥까지
   g.readyNext = [false, false];
   yield EV({ t: 'win', via: st.via, winner });
 }
@@ -771,7 +782,7 @@ function nextRound(room, seat) {
   return { ok: true };
 }
 
-/* 오링 무료 충전 (하루 3회, 판마다 시작 판돈으로) + 다음 판 준비 */
+/* 오링 무료 충전 (하루 3회, 1,000만 냥) + 다음 판 준비 */
 function freeCharge(room, seat) {
   const g = room && room.g;
   if (!g || !g.roundOver) return { ok: false, error: '판이 끝난 뒤에 충전할 수 있어요' };
@@ -781,9 +792,9 @@ function freeCharge(room, seat) {
   if (g.readyNext[seat]) return { ok: true, noop: true };
   const today = todayKey();
   if (!pl.free || pl.free.date !== today) pl.free = { date: today, used: 0 };
-  if (pl.free.used >= 3) return { ok: false, error: '오늘 무료 충전 3회를 모두 사용했어요' };
+  if (pl.free.used >= FREE_CHARGE_MAX) return { ok: false, error: '오늘 무료 충전 3회를 모두 사용했어요' };
   pl.free.used++;
-  pl.money = room.startMoney;
+  pl.money = FREE_CHARGE_AMOUNT;
   g.events = [];
   g.readyNext[seat] = true;
   ev(room, 'free_charge', { seat, used: pl.free.used });
@@ -793,7 +804,7 @@ function freeCharge(room, seat) {
     g.settlement = null; g.nagari = false;
     startFlow(room, flowStartRound);
   }
-  return { ok: true, left: 3 - pl.free.used };
+  return { ok: true, left: FREE_CHARGE_MAX - pl.free.used };
 }
 
 /* 국진 팝업 등 입력 대기 자동 해제(끊김 대비) */
@@ -809,6 +820,7 @@ function tick(room, now) {
 
 module.exports = {
   DECK48, CARD_BY_KEY, ANTE_PRESETS, THRESHOLD, ROUND_ITEM_MAX,
+  START_MONEY, FREE_CHARGE_AMOUNT, POINT_VALUE, FREE_CHARGE_MAX, MONEY_MAX,
   antePoint, startGame, newGame, handleAction, nextRound, freeCharge, tick,
   snapshotFor, rawSnap, redact, pendingFor, takeEvents, findShakeMonths, findBombMonths,
   scoreBreakdown, currentScore, applyGo, computeSettlement, monthOf, isBombPassKey, hasKukjin, todayKey
