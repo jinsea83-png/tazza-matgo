@@ -1,0 +1,599 @@
+# -*- coding: utf-8 -*-
+"""타짜의 한판 (19+) 2인 전용 · 어르신 초간단 — 2 브라우저 실플레이 E2E 검증
+ 1) 초간단 로비: 모드 선택·캐릭터 카드·아바타 없음 · 큰 이름 1칸(localStorage 저장/자동 채움) · 큰 [🏠 새 방 만들기] · 큰 [입장하기]
+ 2) 방 만들기 → 대기실(큰 4자리 코드 · 아주 큰 [🔗 초대 링크 복사하기] · 큰 [▶ 게임 시작])
+ 3) ?room=XXXX 초대 링크로 B가 로비 없이 즉시 자동 입장(이름 없으면 '손님') · 손님 자동 준비
+ 4) 큰 [▶ 게임 시작] → 2인 대국 → 뒷패보기/흔들기/폭탄/국진/고·스톱/정산 → 재대결 → 방 나가기
+ 5) 패 비공개(WS 프레임에 상대 손패 키 없음 · hands/chars 없음) · 412×915 + 1280×800 overflow 0 · 콘솔 에러 0
+사용: python3 tools/e2e_simple.py [--speed 0.12] [--hunt 12]
+"""
+import asyncio, os, sys, json, time, subprocess, pathlib, re, argparse
+os.environ.setdefault('FONTCONFIG_FILE', '/workspace/work/waterpark_game/fonts.conf')
+os.environ.setdefault('LD_LIBRARY_PATH', '/workspace/work/chromium_libs:/workspace/work/mock/libs/usr/lib/x86_64-linux-gnu')
+from playwright.async_api import async_playwright
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SHOTS = pathlib.Path(os.environ.get('SHOTS_DIR') or (ROOT.parent.parent / 'downloads' / 'gostop-simple-shots')); SHOTS.mkdir(parents=True, exist_ok=True)
+PORT = 3318
+BASE = f'http://localhost:{PORT}'
+fails = []
+def check(name, cond, extra=''):
+    print(('PASS ' if cond else 'FAIL ') + name + ((' | ' + str(extra)[:400]) if extra != '' else ''), flush=True)
+    if not cond: fails.append(name)
+
+MEASURE = '''() => {
+  const vw = innerWidth, vh = innerHeight, out = [], clipped = [];
+  document.querySelectorAll('.screen.active *, .layer.show *, #fxLayer *').forEach(el => {
+    const r = el.getBoundingClientRect(); if (!r.width || !r.height) return; const cs = getComputedStyle(el); if (cs.visibility === 'hidden') return;
+    if (r.right > vw + 1 || r.bottom > vh + 1 || r.left < -1 || r.top < -1) out.push([el.tagName, String(el.className.baseVal ?? el.className).slice(0,40), Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)]);
+  });
+  document.querySelectorAll('.screen.active .panel, .screen.active .floor-wrap, .screen.active .board, .screen.active .hand-zone, .screen.active .me-eaten, .screen.active .opp-eaten, .screen.active .eaten-col, .screen.active .room-panel, .screen.active .sb-room-panel, .screen.active .sb-invite, .screen.active .sb-main, .screen.active .sb-main>.box, .screen.active .lobby-wrap, .layer.show .panel, .layer.show .help-grp, .layer.show .help-cards, .layer.show .settle-modal, .layer.show .go-modal, .layer.show .shake-modal, .layer.show .choice-modal, .layer.show .peek-modal, .layer.show .eaten-modal').forEach(el => {
+    if (el.scrollHeight > el.clientHeight + 4) clipped.push(['H', String(el.className).slice(0,30), el.scrollHeight, el.clientHeight]);
+    if (el.scrollWidth > el.clientWidth + 4) clipped.push(['W', String(el.className).slice(0,30), el.scrollWidth, el.clientWidth]);
+  });
+  return {overflow: out.length, clipped: clipped.length, sample: out.slice(0,3), clip: clipped.slice(0,3), sw: document.documentElement.scrollWidth - innerWidth, sh: document.documentElement.scrollHeight - innerHeight}; }'''
+
+STATE = '''() => {
+  const G = window.__G; const O = window.Multi && window.Multi._state;
+  const q = s => !!document.querySelector(s);
+  const qa = s => document.querySelectorAll(s).length;
+  const box = sel => { const e = document.querySelector(sel); if (!e) return null; const r = e.getBoundingClientRect(); const cs = getComputedStyle(e); return { w: Math.round(r.width), h: Math.round(r.height), fs: Math.round(parseFloat(cs.fontSize) * 10) / 10 }; };
+  const meS = G.players && G.players[G.viewSeat] ? G.viewSeat : null;
+  let savedName = null, savedSession = null;
+  try { savedName = localStorage.getItem('tajja_simple_name_v1'); } catch (e) {}
+  try { savedSession = localStorage.getItem('tajja_simple_session_v1'); } catch (e) {}
+  return {
+    screen: (document.querySelector('.screen.active') || {}).id,
+    online: !!G.online, busy: G.busy, roundOver: G.roundOver, turn: G.turn, round: G.round, view: G.viewSeat, roundMult: G.roundMult,
+    pending: G.pending ? { type: G.pending.type, seat: G.pending.seat, month: G.pending.month, score: G.pending.score } : null,
+    seat: O ? O.seat : null, oPending: O ? O.pending : null, draining: O ? O.draining : false, code: O ? O.code : null,
+    hand: (meS != null && G.players[meS]) ? G.players[meS].hand.map(c => c.key) : [],
+    oppHandCount: (meS != null && G.players[1 - meS]) ? G.players[1 - meS].hand.length : 0,
+    floorN: G.floor ? G.floor.length : 0, deckN: G.deck ? G.deck.length : 0,
+    money: G.players ? G.players.map(p => p.money) : [], names: G.players ? G.players.map(p => p.name) : [],
+    mult: G.mult, goCount: G.goCount, allowItems: G.allowItems, peekLeft: G.items ? G.items.peek : null, freeLeft: G.freeLeft == null ? null : G.freeLeft,
+    readyNext: G.onlineReady || null,
+    kukjin: q('#kukjinLayer.show'), choice: q('#choiceLayer.show'), shake: q('#shakeLayer.show [data-act="shake-no"]'), shakeReveal: q('#shakeLayer.show .shake-modal.reveal'),
+    go: q('#goLayer.show'), settle: q('#settleLayer.show'), peek: q('#peekLayer.show'), room: q('#screen-room.active'), lobby: q('#screen-lobby.active'),
+    playable: document.querySelectorAll('#screen-matgo .hand-row .hcard[data-act="play"]').length,
+    bombBadges: document.querySelectorAll('#screen-matgo .hand-row .hcard[data-bomb="1"]').length,
+    shakeBadges: document.querySelectorAll('#screen-matgo .hand-row .hcard[data-shake="1"]').length,
+    settleResult: (document.querySelector('#settleLayer .stl-result') || {}).textContent || null,
+    settleBtns: [...document.querySelectorAll('#settleLayer [data-act]')].map(b => b.dataset.act + ':' + (b.disabled ? 'off' : 'on')),
+    /* ---- 초간단 로비/대기실 ---- */
+    hasModeBar: q('.mode-bar, #modeBar, #comPane, #multiPane'),
+    modeBtns: qa('.mode-btn'),
+    charCards: qa('.char-card, #charGrid .char-card, #mpCharGrid .char-card, .cav, .rp-av, .avatar, .cover-av, [data-char]'),
+    avatars: qa('.avatar, .rp-av, .cav, [data-char]'),
+    readyBtn: q('#roomBtns [data-act="room-ready"]'),
+    pickCharBtns: qa('[data-act="pick"], [data-act="mp-pick"], [data-act="lobby-mode"]'),
+    nameVal: (document.querySelector('#mpName') || {}).value ?? null,
+    savedName, savedSession,
+    anteCount: qa('#mpAntePresets .ante-btn'),
+    anteSel: (document.querySelector('#mpAntePresets .ante-btn.selected') || {}).dataset ? document.querySelector('#mpAntePresets .ante-btn.selected').dataset.ante : null,
+    itemsTxt: (document.querySelector('#mpItemsTxt') || {}).textContent ?? null,
+    codeVal: (document.querySelector('#mpCode') || {}).value ?? null,
+    createBtn: box('#sbCreateBtn'), joinBtn: box('#mpJoinBtn'), nameInputBox: box('#mpName'), copyBtn: box('#sbCopyInvite'), codeDigitBox: box('#roomCode i'), startBtn: box('#roomBtns [data-act="room-start"]'),
+    createBtnText: ((document.querySelector('#sbCreateBtn') || {}).textContent || '').trim(),
+    joinBtnText: ((document.querySelector('#mpJoinBtn') || {}).textContent || '').trim(),
+    autoJoinHidden: (document.querySelector('#sbAutoJoin') || {}).hidden ?? null,
+    inviteNote: (document.querySelector('#mpInviteNote') || {}).textContent || '',
+    roomCode: [...document.querySelectorAll('#roomCode i')].map(i => i.textContent).join(''),
+    inviteUrl: (document.querySelector('#roomInviteUrl') || {}).textContent || '',
+    copyBtnVisible: (() => { const b = document.querySelector('#sbCopyInvite'); if (!b) return null; const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !b.closest('[hidden]'); })(),
+    inviteBlockVisible: !(document.querySelector('#screen-room .sb-invite') || {}).hidden,
+    startDisabled: (() => { const b = document.querySelector('#roomBtns [data-act="room-start"]'); return b ? b.disabled : null; })(),
+    startBtnText: ((document.querySelector('#roomBtns [data-act="room-start"]') || {}).textContent || '').trim() || null,
+    roomPlayers: [...document.querySelectorAll('#roomPlayers .rp-name')].map(x => x.textContent.replace(/\\s+/g, ' ').trim()),
+    roomStatus: (document.querySelector('#roomStatus') || {}).textContent || '',
+    roomStatusClass: (document.querySelector('#roomStatus') || {}).className || '',
+    leaveBtn: q('#roomBtns [data-act="room-leave"]'),
+    hasPeekBtn: !!document.querySelector('#screen-matgo .it-btn.peek'),
+    hasUndoBtn: !!document.querySelector('.it-btn.undo'),
+    toast: (document.querySelector('#toast.show') || {}).textContent || ''
+  };
+}'''
+
+
+def attach(page):
+    rec = {'rx': [], 'tx': [], 'reqs': [], 'errs': []}
+    page.on('pageerror', lambda e: rec['errs'].append('PAGEERROR ' + str(e)))
+    page.on('console', lambda m: rec['errs'].append('console ' + m.text) if m.type == 'error' else None)
+    page.on('request', lambda r: rec['reqs'].append(r.url))
+    def on_ws(ws):
+        ws.on('framereceived', lambda p: rec['rx'].append(p if isinstance(p, str) else p.decode('utf-8', 'ignore')))
+        ws.on('framesent', lambda p: rec['tx'].append(p if isinstance(p, str) else p.decode('utf-8', 'ignore')))
+    page.on('websocket', on_ws)
+    return rec
+
+
+async def new_ctx(browser, w, h, mobile, speed=None, clear_storage=False):
+    ctx = await browser.new_context(viewport={'width': w, 'height': h}, device_scale_factor=1, is_mobile=mobile, has_touch=mobile, locale='ko-KR', permissions=['clipboard-read', 'clipboard-write'])
+    if speed:
+        await ctx.add_init_script(f"window.__MULTI_SPEED = {speed};")
+    pg = await ctx.new_page()
+    rec = attach(pg)
+    return ctx, pg, rec
+
+
+async def shot(pg, name, wait=120):
+    await pg.wait_for_timeout(wait)
+    p = SHOTS / name
+    await pg.screenshot(path=str(p))
+    return p
+
+
+async def measure(pg, tag):
+    m = await pg.evaluate(MEASURE)
+    check(f'overflow 0 · clipped 0 [{tag}]', m['overflow'] == 0 and m['clipped'] == 0 and m['sw'] <= 0 and m['sh'] <= 0, m)
+    return m
+
+
+async def step(pg, flags, shake_answer='yes', kukjin_pi=True):
+    st = await pg.evaluate(STATE)
+    if st['screen'] != 'screen-matgo':
+        return st, None
+    if flags.get('hold'):
+        return st, None
+    if st['kukjin']:
+        await pg.click('#kukjinLayer [data-act="kukjin-mode"][data-pi="%d"]' % (1 if kukjin_pi else 0)); return st, 'kukjin'
+    if st['choice']:
+        await pg.click('#choiceLayer [data-act="choose"]'); return st, 'choice'
+    if st['shake']:
+        sel = '#shakeLayer [data-act="shake-yes"]' if shake_answer == 'yes' else '#shakeLayer [data-act="shake-no"]'
+        await pg.click(sel); return st, 'shake'
+    if st['go']:
+        if flags.get('allow_go') and not flags.get('tried_go'):
+            flags['tried_go'] = True; await pg.click('[data-act="gostop-go"]'); return st, 'go'
+        await pg.click('[data-act="gostop-stop"]'); return st, 'stop'
+    if st['settle']:
+        return st, None
+    if st['playable'] > 0 and not st['busy'] and not st['draining'] and st['pending'] and st['pending']['type'] == 'play' and st['pending']['seat'] == st['seat']:
+        if await pg.locator('#screen-matgo .hand-row .hcard[data-bomb="1"]').count() > 0:
+            await pg.click('#screen-matgo .hand-row .hcard[data-bomb="1"]', force=True); return st, 'bomb'
+        if await pg.locator('#screen-matgo .hand-row .hcard[data-shake="1"]').count() > 0:
+            await pg.click('#screen-matgo .hand-row .hcard[data-shake="1"]', force=True); return st, 'shakecard'
+        await pg.click('#screen-matgo .hand-row .hcard[data-act="play"]', force=True); return st, 'play'
+    return st, None
+
+
+async def play_until_settle(pgA, pgB, timeout=300, flagsA=None, flagsB=None, shake_answer='yes', kukjin_pi=True, on_tick=None):
+    flagsA = flagsA if flagsA is not None else {}; flagsB = flagsB if flagsB is not None else {}
+    t0 = time.time(); acts = {'A': [], 'B': []}
+    while time.time() - t0 < timeout:
+        if on_tick:
+            stA = await pgA.evaluate(STATE); stB = await pgB.evaluate(STATE)
+            await on_tick(stA, stB)
+        stA, aA = await step(pgA, flagsA, shake_answer, kukjin_pi)
+        stB, aB = await step(pgB, flagsB, shake_answer, kukjin_pi)
+        if aA: acts['A'].append(aA)
+        if aB: acts['B'].append(aB)
+        if stA['settle'] and stB['settle']:
+            return acts
+        await pgA.wait_for_timeout(25)
+    return acts
+
+
+def privacy_scan(payloads, seat, opp_hand_forbidden=()):
+    """받은 프레임들에 '상대 손패'·캐릭터 아바타 데이터가 없는지 검사"""
+    errs = []
+    for p in payloads:
+        if '"hands"' in p: errs.append('raw hands field present')
+        if '"chars"' in p: errs.append('chars field present')
+        try: m = json.loads(p)
+        except Exception: continue
+        items = []
+        if m.get('type') == 'update':
+            for e in m.get('events', []):
+                if e.get('snap'): items.append(e['snap'])
+            if m.get('state'): items.append(m['state'])
+        for s in items:
+            if s.get('mySeat') != seat: errs.append('mySeat mismatch')
+            if 'myHand' not in s or not isinstance(s.get('myHand'), list): errs.append('myHand missing')
+            if not isinstance(s.get('oppHandCount'), int): errs.append('oppHandCount missing')
+            if 'hands' in s: errs.append('hands in snapshot')
+            if 'chars' in s: errs.append('chars in snapshot')
+        for k in opp_hand_forbidden:
+            if ('"' + k + '"') in p: errs.append('opponent hand key leaked: ' + k)
+    return errs
+
+
+async def enter_room_host(pgA, name=None, ante=None, items_on=None):
+    await pgA.goto(BASE + '/')
+    await pgA.wait_for_timeout(500)
+    if name is not None:
+        await pgA.fill('#mpName', name)
+        await pgA.wait_for_timeout(80)
+    if ante is not None:
+        await pgA.click('#mpAntePresets .ante-btn[data-ante="%d"]' % ante)
+    if items_on is False:
+        await pgA.click('#mpItemsToggle')
+    await pgA.click('#sbCreateBtn')
+    await pgA.wait_for_selector('#screen-room.active', timeout=5000)
+    await pgA.wait_for_timeout(250)
+    return await pgA.evaluate(STATE)
+
+
+async def main():
+    ap = argparse.ArgumentParser(); ap.add_argument('--speed', type=float, default=1.0); ap.add_argument('--hunt', type=int, default=12); ap.add_argument('--only-hunt', action='store_true')
+    args = ap.parse_args()
+    env = dict(os.environ); env['PORT'] = str(PORT); env['PATH'] = '/workspace/work/node-v20.18.1-linux-x64/bin:' + env.get('PATH', '')
+    srv = subprocess.Popen(['node', 'server.js'], cwd=str(ROOT), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    await asyncio.sleep(1.3)
+    try:
+        import http.client
+        _c = http.client.HTTPConnection('127.0.0.1', PORT, timeout=5); _c.request('GET', '/api/health'); _r = _c.getresponse(); h = json.loads(_r.read().decode()); _c.close()
+        check('/api/health { ok: true }', h == {'ok': True}, h)
+        async with async_playwright() as p:
+            b = await p.chromium.launch(args=['--no-sandbox', '--autoplay-policy=no-user-gesture-required'])
+            if args.only_hunt:
+                await rules_hunt(b, args)
+                await b.close()
+                srv.terminate()
+                print('\n==== HUNT RESULT:', 'ALL PASS' if not fails else ('FAIL ' + str(len(fails)) + ': ' + ', '.join(fails)), flush=True)
+                sys.exit(0 if not fails else 1)
+
+            # ================= A. 모바일 412×915 방장 — 초간단 로비 =================
+            ctxA, pgA, recA = await new_ctx(b, 412, 915, True, None if args.speed == 1.0 else args.speed)
+            await pgA.goto(BASE + '/'); await pgA.wait_for_timeout(800)
+            st = await pgA.evaluate(STATE)
+            check('로비: 모드 선택(1인 COM/2인) 완전 제거', st['hasModeBar'] is False and st['modeBtns'] == 0 and st['screen'] == 'screen-lobby', {'modeBar': st['hasModeBar'], 'modeBtns': st['modeBtns']})
+            check('로비: 캐릭터 카드·아바타 완전 제거', st['charCards'] == 0 and st['pickCharBtns'] == 0, {'charCards': st['charCards'], 'picks': st['pickCharBtns']})
+            check('로비: 이름 입력칸 1개 · 판돈 4단 · [🏠 새 방 만들기] · [입장하기]', st['anteCount'] == 4 and '새 방 만들기' in st['createBtnText'] and '입장하기' in st['joinBtnText'], {'ante': st['anteCount'], 'create': st['createBtnText'], 'join': st['joinBtnText']})
+            check('로비: 큰 버튼·큰 글씨(새 방 만들기 높이 ≥ 64px, 글씨 ≥ 26px · 이름칸 높이 ≥ 46px)', st['createBtn']['h'] >= 64 and st['createBtn']['fs'] >= 26 and st['nameInputBox']['h'] >= 46, {'create': st['createBtn'], 'name': st['nameInputBox'], 'join': st['joinBtn']})
+            await measure(pgA, '초간단 로비 412×915')
+            await shot(pgA, '01_lobby_412x915.png')
+            # 이름 localStorage 자동 저장 + 다음 접속 자동 채움
+            await pgA.fill('#mpName', '보라'); await pgA.wait_for_timeout(150)
+            st = await pgA.evaluate(STATE)
+            check('이름 입력 → localStorage 자동 저장', st['savedName'] == '보라', st['savedName'])
+            await pgA.reload(); await pgA.wait_for_timeout(700)
+            st = await pgA.evaluate(STATE)
+            check('다음 접속(새로고침) → 저장된 이름 자동 채움', st['nameVal'] == '보라' and st['screen'] == 'screen-lobby', {'name': st['nameVal'], 'screen': st['screen']})
+            await pgA.click('#mpAntePresets .ante-btn[data-ante="5000"]')
+            await pgA.click('#sbCreateBtn')
+            await pgA.wait_for_selector('#screen-room.active', timeout=5000); await pgA.wait_for_timeout(300)
+            stA = await pgA.evaluate(STATE); code = stA['roomCode']
+            check('방 생성: 4자리 숫자 입장 코드 크게 표시', bool(re.fullmatch(r'\d{4}', code or '')) and stA['codeDigitBox'] and stA['codeDigitBox']['h'] >= 46 and stA['codeDigitBox']['fs'] >= 30, {'code': code, 'digit': stA['codeDigitBox']})
+            check('대기실: 초대 URL(?room=XXXX) · 아주 큰 [🔗 초대 링크 복사하기] 버튼', stA['inviteUrl'].endswith('?room=' + code) and stA['copyBtnVisible'] and stA['copyBtn']['h'] >= 56 and stA['copyBtn']['fs'] >= 22, {'url': stA['inviteUrl'], 'btn': stA['copyBtn']})
+            check('대기실(방장·손님 전): 큰 [▶ 게임 시작] 표시되지만 비활성', stA['startDisabled'] is True and stA['startBtn'] is not None and stA['startBtn']['h'] >= 52, {'dis': stA['startDisabled'], 'btn': stA['startBtn']})
+            check('대기실: 캐릭터·아바타 없음 · [VS]·이름 카드', stA['avatars'] == 0 and stA['charCards'] == 0 and '보라' in ' '.join(stA['roomPlayers']), stA['roomPlayers'])
+            await measure(pgA, '대기실(방장·손님 대기) 412×915')
+            await shot(pgA, '02_room_waiting_412x915.png')
+            # 초대 링크 원터치 복사
+            await pgA.click('#sbCopyInvite'); await pgA.wait_for_timeout(250)
+            clip = await pgA.evaluate("navigator.clipboard.readText().catch(() => '')")
+            last_copied = await pgA.evaluate("window.__lastCopied || ''")
+            check('초대 링크 원터치 복사 → 클립보드에 초대 URL', clip == stA['inviteUrl'] or last_copied == stA['inviteUrl'], {'clip': clip, 'last': last_copied, 'want': stA['inviteUrl']})
+            await pgA.wait_for_timeout(1500)
+
+            # ================= B. 초대 링크(?room=XXXX) 자동 입장 (B 412×915 · 저장된 이름 없음 → '손님') =================
+            ctxB, pgB, recB = await new_ctx(b, 412, 915, True, None if args.speed == 1.0 else args.speed)
+            await pgB.goto(stA['inviteUrl'])
+            await pgB.wait_for_selector('#screen-room.active', timeout=6000)
+            await pgB.wait_for_timeout(400)
+            stB = await pgB.evaluate(STATE); stA = await pgA.evaluate(STATE)
+            check('B: 초대 링크 접속 → 로비 없이 대기실로 즉시 자동 입장', stB['screen'] == 'screen-room' and stB['roomCode'] == code, {'screen': stB['screen'], 'code': stB['roomCode']})
+            check('B: 이름 없음 → 기본 이름 [손님] 자동 적용', '손님' in ' '.join(stB['roomPlayers']) and '방장' not in ' '.join(stB['roomPlayers']), stB['roomPlayers'])
+            check('B: 게스트 준비 버튼 없음(자동 준비) · [방장이 시작하면 바로] 큰 안내', stB['readyBtn'] is False and '방장이' in stB['roomStatus'] and 'big' in stB['roomStatusClass'], {'ready': stB['readyBtn'], 'status': stB['roomStatus'], 'cls': stB['roomStatusClass']})
+            check('B: 게스트 화면에는 초대 링크 복사 버튼 숨김(코드만 크게)', stB['inviteBlockVisible'] is False and bool(re.fullmatch(r'\d{4}', stB['roomCode'] or '')), {'inv': stB['inviteBlockVisible'], 'code': stB['roomCode']})
+            check('A: 손님 입장 → [▶ 게임 시작] 큰 빨간 버튼 활성화', stA['startDisabled'] is False and stA['startBtn'] and stA['startBtn']['h'] >= 52, {'dis': stA['startDisabled'], 'btn': stA['startBtn'], 'st': stA['roomStatus']})
+            check('A: 방장 화면에 방장+손님 2명 표시', len(stA['roomPlayers']) == 2 and '보라' in ' '.join(stA['roomPlayers']) and '손님' in ' '.join(stA['roomPlayers']), stA['roomPlayers'])
+            await measure(pgA, '대기실 2인(방장) 412×915')
+            await measure(pgB, '초대 링크 자동 입장(게스트) 412×915')
+            await shot(pgA, '04_room_ready_A_412x915.png')
+            await shot(pgB, '03_invite_autojoin_412x915.png')
+
+            # ================= C. 큰 [▶ 게임 시작] → 2인 대국 =================
+            await pgA.click('#roomBtns [data-act="room-start"]')
+            await pgA.wait_for_selector('#screen-matgo.active', timeout=6000)
+            await pgB.wait_for_selector('#screen-matgo.active', timeout=6000)
+            await pgA.wait_for_timeout(1500 if args.speed == 1.0 else 500)
+            stA = await pgA.evaluate(STATE); stB = await pgB.evaluate(STATE)
+            check('게임 시작: 양쪽 인게임 · 각자 내 손패 10장 · 바닥 8장', len(stA['hand']) == 10 and len(stB['hand']) == 10 and stA['floorN'] == 8 and stB['floorN'] == 8, {'A': len(stA['hand']), 'B': len(stB['hand']), 'floor': stA['floorN']})
+            check('양쪽 시점: 나=seat, 상대 손패는 장수만', stA['seat'] == 0 and stB['seat'] == 1 and stA['oppHandCount'] == 10 and stB['oppHandCount'] == 10, {'A': (stA['seat'], stA['oppHandCount']), 'B': (stB['seat'], stB['oppHandCount'])})
+            check('이름 표시: [보라, 손님]', stA['names'] == ['보라', '손님'] and stB['names'] == ['보라', '손님'], stA['names'])
+            check('첫 턴: 방장(A)부터 · 시작 판돈 5,000냥 동등', stA['turn'] == 0 and stA['money'] == [5000, 5000] and stB['money'] == [5000, 5000], {'turn': stA['turn'], 'money': stA['money']})
+            check('인게임: 캐릭터 아바타 없음 · 큰 이름/점수/판돈/손패 장수 표시', stA['avatars'] == 0 and stA['charCards'] == 0, {'avatars': stA['avatars']})
+            errA = privacy_scan(recA['rx'], 0, stB['hand'])
+            errB = privacy_scan(recB['rx'], 1, stA['hand'])
+            check('패 비공개(딜 직후): A 수신 프레임에 B 손패 카드 키 0건 · hands/chars 없음', len(errA) == 0, errA[:4])
+            check('패 비공개(딜 직후): B 수신 프레임에 A 손패 카드 키 0건 · hands/chars 없음', len(errB) == 0, errB[:4])
+            await measure(pgA, '2인 대전 A 시점 412×915')
+            await measure(pgB, '2인 대전 B 시점 412×915')
+            await shot(pgA, '05_ingame_A_412x915.png')
+            await shot(pgB, '06_ingame_B_412x915.png')
+
+            # ================= D. 뒷패보기(본인에게만) + 비공개 + 3회 제한 =================
+            rx_before = len(recA['rx'])
+            await pgB.click('#screen-matgo .it-btn.peek')
+            await pgB.wait_for_timeout(700)
+            stB = await pgB.evaluate(STATE)
+            peek_frames = [json.loads(f) for f in recB['rx'] if '"type":"peek"' in f]
+            check('B 뒷패보기: 팝업 표시 · 남은 횟수 2회', stB['peek'] and stB['peekLeft'] == 2, {'peek': stB['peek'], 'left': stB['peekLeft']})
+            check('뒷패보기 결과는 B에게만 전송(peek 프레임 수신)', len(peek_frames) == 1 and 'key' in peek_frames[0], peek_frames[-1:] if peek_frames else 'none')
+            peek_key = peek_frames[0]['key'] if peek_frames else None
+            leak = [f[:120] for f in recA['rx'][rx_before:] if peek_key and ('"' + peek_key + '"') in f]
+            check('패 비공개: B가 본 뒷패 카드 키가 A 수신 프레임에 없음', len(leak) == 0, {'key': peek_key, 'leak': leak[:2]})
+            stA = await pgA.evaluate(STATE)
+            check('A의 뒷패보기 횟수는 그대로 3회', stA['peekLeft'] == 3, stA['peekLeft'])
+            await shot(pgB, '07_peek_B_412x915.png')
+            await pgB.wait_for_timeout(2600)
+            for _ in range(2):
+                await pgB.click('#screen-matgo .it-btn.peek'); await pgB.wait_for_timeout(300)
+            await pgB.wait_for_timeout(400)
+            stB = await pgB.evaluate(STATE)
+            dis = await pgB.evaluate("(() => { const b = document.querySelector('#screen-matgo .it-btn.peek'); return b ? b.disabled : null; })()")
+            check('뒷패보기 판당 3회 제한(3회 사용 후 비활성)', stB['peekLeft'] == 0 and dis is True, {'left': stB['peekLeft'], 'disabled': dis})
+
+            # ================= E. 새로고침(초대 URL 유지) → 자동 재접속 복구 =================
+            stB_before = await pgB.evaluate(STATE)
+            await pgB.reload(); await pgB.wait_for_timeout(2200)
+            stB = await pgB.evaluate(STATE)
+            check('B 새로고침 → 자동 재접속: 같은 자리·같은 손패 복구', stB['screen'] == 'screen-matgo' and stB['seat'] == 1 and stB['hand'] == stB_before['hand'], {'screen': stB['screen'], 'seat': stB['seat'], 'same': stB['hand'] == stB_before['hand']})
+            check('재접속 후 패 비공개 유지', len(privacy_scan(recB['rx'][-6:], 1, [])) == 0)
+
+            # ================= F. 실제 2인 턴 진행 → 정산 =================
+            flagsA = {'allow_go': True}; flagsB = {'allow_go': True}
+            acts = await play_until_settle(pgA, pgB, timeout=260 if args.speed == 1.0 else 120, flagsA=flagsA, flagsB=flagsB)
+            print('acts:', {k: len(v) for k, v in acts.items()}, 'A:', acts['A'][:14], 'B:', acts['B'][:14], flush=True)
+            stA = await pgA.evaluate(STATE); stB = await pgB.evaluate(STATE)
+            check('2인 턴 진행: 양쪽에 정산 화면 표시', stA['settle'] and stB['settle'], {'A': stA['settleResult'], 'B': stB['settleResult']})
+            res = {stA['settleResult'], stB['settleResult']}
+            check('정산 결과: 승/패 또는 무승부', res in ({'승', '패'}, {'무승부'}), res)
+            check('양쪽 내기·먹기·뒤집기 동작 수 > 0', len(acts['A']) + len(acts['B']) >= 6, len(acts['A']) + len(acts['B']))
+            check('정산 후 판돈 보존(합계 = 10,000냥)', sum(stA['money']) == 10000 and stA['money'] == stB['money'], {'A': stA['money'], 'B': stB['money']})
+            check('정산 화면에도 아바타 없음', stA['avatars'] == 0 and stB['avatars'] == 0, {'A': stA['avatars'], 'B': stB['avatars']})
+            await measure(pgA, '정산 A 412×915')
+            await measure(pgB, '정산 B 412×915')
+            await shot(pgA, '08_settle_A_412x915.png')
+            await shot(pgB, '09_settle_B_412x915.png')
+            check('정산 화면에 [재대결]·[방 나가기] 버튼', any(x.startswith('next-round') or x.startswith('free-charge') for x in stA['settleBtns']) and any(x.startswith('to-lobby') for x in stA['settleBtns']), stA['settleBtns'])
+            broke_ui = await pgA.evaluate('''() => {
+                const G = window.__G, me = window.Multi._state.seat;
+                const m0 = G.players[me].money, fl = G.freeLeft;
+                G.players[me].money = 0; G.freeLeft = 3; window.Multi._showSettle();
+                const t1 = document.querySelector('#settleLayer').innerHTML;
+                const ok1 = t1.includes('무료 충전 (오늘 3/3회)') && t1.includes('오링');
+                G.freeLeft = 0; window.Multi._showSettle();
+                const t2 = document.querySelector('#settleLayer').innerHTML;
+                const ok2 = t2.includes('data-act="next-round"') && !t2.includes('data-act="free-charge"');
+                G.players[me].money = m0; G.freeLeft = fl; window.Multi._showSettle();
+                return { ok1, ok2 };
+            }''')
+            check('오링 정산 UI: 무료 충전(오늘 3/3회) 버튼·오링 안내 · 소진 시 재대결로 계속', broke_ui['ok1'] and broke_ui['ok2'], broke_ui)
+            await measure(pgA, '오링 정산 UI 412×915')
+
+            # ================= G. 재대결(다음 판) =================
+            for pg, stt in ((pgA, stA), (pgB, stB)):
+                if any(x.startswith('free-charge:on') for x in stt['settleBtns']):
+                    await pg.click('#settleLayer [data-act="free-charge"]')
+                else:
+                    await pg.click('#settleLayer [data-act="next-round"]')
+                await pg.wait_for_timeout(150)
+            await pgA.wait_for_timeout(2200 if args.speed == 1.0 else 600)
+            stA = await pgA.evaluate(STATE); stB = await pgB.evaluate(STATE)
+            check('재대결: 2판 시작 · 선(턴)이 손님(B)으로 교대', stA['screen'] == 'screen-matgo' and stA['round'] == 2 and len(stA['hand']) == 10 and stA['turn'] == 1, {'round': stA['round'], 'turn': stA['turn'], 'hand': len(stA['hand'])})
+            check('재대결 후 패 비공개 유지(양쪽)', len(privacy_scan(recA['rx'], 0, [])) == 0 and len(privacy_scan(recB['rx'], 1, [])) == 0)
+            await measure(pgA, '2판 A 412×915')
+            await shot(pgA, '10_rematch_A_412x915.png')
+
+            # ================= H. 방 나가기 =================
+            await pgA.click('#screen-matgo [data-act="exit-lobby"]')
+            await pgA.wait_for_timeout(700)
+            stA = await pgA.evaluate(STATE); stB = await pgB.evaluate(STATE)
+            check('A 방 나가기 → A 로비 복귀', stA['screen'] == 'screen-lobby', stA['screen'])
+            check('A 나가기 → B도 로비로 복귀(상대 이탈 안내)', stB['screen'] == 'screen-lobby' and ('나갔어요' in stB['toast'] or '나갔어요' in stB['inviteNote']), {'screen': stB['screen'], 'toast': stB['toast']})
+            await shot(pgB, '11_lobby_after_leave_B_412x915.png')
+
+            # ================= I. 코드 직접 입력 입장 + 아이템 끄기 방 =================
+            stA = await enter_room_host(pgA, name='보라', items_on=False)
+            code2 = stA['roomCode']
+            check('아이템 끄기 방 생성', (await pgA.evaluate(STATE))['itemsTxt'] in ('켜기', '끄기'))
+            stB = await pgB.evaluate(STATE)
+            await pgB.fill('#mpCode', code2)
+            await pgB.wait_for_timeout(150)
+            await pgB.click('#mpJoinBtn')
+            await pgB.wait_for_selector('#screen-room.active', timeout=5000); await pgB.wait_for_timeout(300)
+            stB = await pgB.evaluate(STATE); stA = await pgA.evaluate(STATE)
+            check('B: 4자리 코드 직접 입력 → [입장하기] → 대기실 입장', stB['screen'] == 'screen-room' and stB['roomCode'] == code2, {'screen': stB['screen'], 'code': stB['roomCode']})
+            await pgA.wait_for_timeout(250)
+            stA = await pgA.evaluate(STATE)
+            check('방장: 손님 입장 즉시 [▶ 게임 시작] 활성(준비 버튼 없음)', stA['startDisabled'] is False and stB['readyBtn'] is False, {'dis': stA['startDisabled']})
+            await pgA.click('#roomBtns [data-act="room-start"]')
+            await pgA.wait_for_selector('#screen-matgo.active', timeout=6000); await pgB.wait_for_selector('#screen-matgo.active', timeout=6000)
+            await pgA.wait_for_timeout(1400 if args.speed == 1.0 else 500)
+            stA = await pgA.evaluate(STATE); stB = await pgB.evaluate(STATE)
+            check('아이템 끄기 방: 양쪽 인게임 · 뒷패보기 버튼 숨김', stA['allowItems'] is False and stB['allowItems'] is False and not stA['hasPeekBtn'] and not stB['hasPeekBtn'], {'allow': (stA['allowItems'], stB['allowItems']), 'peek': (stA['hasPeekBtn'], stB['hasPeekBtn'])})
+            check('아이템 끄기 방에서도 나가기 버튼 존재', await pgA.evaluate("!!document.querySelector('#screen-matgo .it-btn.exit')"))
+            await measure(pgA, '아이템 끄기 방 412×915')
+            await shot(pgA, '12_items_off_ingame_412x915.png')
+            await pgA.click('#screen-matgo [data-act="exit-lobby"]'); await pgA.wait_for_timeout(600)
+
+            # ================= J. 이름 비운 방장 → '방장' 기본값 · 없는 코드 초대 링크 오류 처리 =================
+            await pgA.evaluate("try { localStorage.removeItem('tajja_simple_name_v1'); } catch(e) {}")
+            await pgA.reload(); await pgA.wait_for_timeout(600)
+            stA = await pgA.evaluate(STATE)
+            check('이름 저장 지우고 재접속 → 이름칸 비어 있음(placeholder 안내)', stA['nameVal'] == '' and '비워' in (await pgA.get_attribute('#mpName', 'placeholder')), stA['nameVal'])
+            await pgA.click('#sbCreateBtn'); await pgA.wait_for_selector('#screen-room.active', timeout=5000); await pgA.wait_for_timeout(250)
+            stA = await pgA.evaluate(STATE)
+            check('이름 비운 방장 → 기본 이름 [방장] 자동 적용', '방장' in ' '.join(stA['roomPlayers']) and '손님' not in ' '.join(stA['roomPlayers']), stA['roomPlayers'])
+            await shot(pgA, '18_room_default_host_name_412x915.png')
+            await pgA.click('#roomBtns [data-act="room-leave"]'); await pgA.wait_for_timeout(500)
+            # 없는 방 초대 링크
+            await pgA.goto(BASE + '/?room=9999'); await pgA.wait_for_timeout(1200)
+            stA = await pgA.evaluate(STATE)
+            check('없는 방 초대 링크 → 자동 입장 실패 안내 후 로비 유지(무한 로딩 없음)', stA['screen'] == 'screen-lobby' and stA['autoJoinHidden'] is True and '찾을 수 없어요' in stA['inviteNote'], {'screen': stA['screen'], 'ov': stA['autoJoinHidden'], 'note': stA['inviteNote']})
+            await pgA.wait_for_timeout(400)
+            await measure(pgA, '없는 방 링크 후 로비 412×915')
+            errs = [e for e in (recA['errs'] + recB['errs']) if 'favicon' not in e]
+            check('콘솔·페이지 에러 0 (모바일 A·B)', len(errs) == 0, errs[:5])
+            ext = [u for u in recA['reqs'] if not (u.startswith(BASE) or u.startswith('data:') or u.startswith('blob:'))]
+            check('외부 CDN/외부 요청 0건', len(ext) == 0, ext[:3])
+            await ctxA.close(); await ctxB.close()
+
+            # ================= K. 1280×800 데스크톱 커버리지 =================
+            ctxD, pgD, recD = await new_ctx(b, 1280, 800, False, 0.15)
+            await pgD.goto(BASE + '/'); await pgD.wait_for_timeout(600)
+            await measure(pgD, '초간단 로비 1280×800')
+            await shot(pgD, '13_lobby_1280x800.png')
+            await pgD.fill('#mpName', '어르신'); await pgD.wait_for_timeout(100)
+            await pgD.click('#sbCreateBtn'); await pgD.wait_for_selector('#screen-room.active', timeout=5000); await pgD.wait_for_timeout(250)
+            stD = await pgD.evaluate(STATE); codeD = stD['roomCode']
+            await measure(pgD, '대기실(방장) 1280×800')
+            await shot(pgD, '14_room_waiting_1280x800.png')
+            ctxE, pgE, recE = await new_ctx(b, 1280, 800, False, 0.15)
+            await pgE.goto(stD['inviteUrl']); await pgE.wait_for_selector('#screen-room.active', timeout=6000); await pgE.wait_for_timeout(350)
+            stE = await pgE.evaluate(STATE); stD = await pgD.evaluate(STATE)
+            await measure(pgE, '초대 링크 자동 입장 1280×800')
+            await shot(pgE, '15_invite_autojoin_1280x800.png')
+            await pgD.click('#roomBtns [data-act="room-start"]')
+            await pgD.wait_for_selector('#screen-matgo.active', timeout=6000); await pgE.wait_for_selector('#screen-matgo.active', timeout=6000)
+            await pgD.wait_for_timeout(600)
+            stD = await pgD.evaluate(STATE); stE = await pgE.evaluate(STATE)
+            check('1280×800: 양쪽 인게임 · 손패 10장 · 아바타 없음', len(stD['hand']) == 10 and len(stE['hand']) == 10 and stD['avatars'] == 0 and stE['avatars'] == 0, {'D': len(stD['hand']), 'E': len(stE['hand'])})
+            await measure(pgD, '2인 대전 A 시점 1280×800')
+            await measure(pgE, '2인 대전 B 시점 1280×800')
+            await shot(pgD, '16_ingame_A_1280x800.png')
+            await shot(pgE, '17_ingame_B_1280x800.png')
+            errsD = [e for e in (recD['errs'] + recE['errs']) if 'favicon' not in e]
+            check('콘솔·페이지 에러 0 (1280×800 D·E)', len(errsD) == 0, errsD[:5])
+            await pgD.click('#screen-matgo [data-act="exit-lobby"]'); await pgD.wait_for_timeout(500)
+            await ctxD.close(); await ctxE.close()
+
+            # ================= L. 규칙 사냥(빠른 배속): 흔들기·폭탄·쪽/뻑·선택·국진·고/스톱·정산·재대결 =================
+            if args.hunt > 0:
+                await rules_hunt(b, args)
+
+            await b.close()
+    finally:
+        srv.terminate()
+        try: srv.wait(timeout=3)
+        except Exception: srv.kill()
+    print('\n==== E2E RESULT:', 'ALL PASS' if not fails else ('FAIL ' + str(len(fails)) + ': ' + ', '.join(fails)), flush=True)
+    sys.exit(0 if not fails else 1)
+
+
+async def rules_hunt(b, args):
+    speed = min(args.speed, 0.12) if args.speed != 1.0 else 0.1
+    ctxA, pgA, recA = await new_ctx(b, 412, 915, True, speed)
+    ctxB, pgB, recB = await new_ctx(b, 1280, 800, False, speed)
+    await pgA.goto(BASE + '/'); await pgA.wait_for_timeout(500)
+    await pgA.fill('#mpName', '보라')
+    await pgA.click('#sbCreateBtn')
+    await pgA.wait_for_selector('#screen-room.active', timeout=5000); await pgA.wait_for_timeout(250)
+    stA = await pgA.evaluate(STATE); code = stA['roomCode']
+    await pgB.goto(BASE + '/?room=' + code); await pgB.wait_for_selector('#screen-room.active', timeout=6000); await pgB.wait_for_timeout(350)
+    await pgA.click('#roomBtns [data-act="room-start"]')
+    await pgA.wait_for_selector('#screen-matgo.active', timeout=6000); await pgB.wait_for_selector('#screen-matgo.active', timeout=6000)
+    await pgA.wait_for_timeout(400)
+    seen = {'settle': 0, 'nagari': 0, 'rematch': 0}
+    samples = {}
+    rounds = 0
+    flags = {'A': {'allow_go': True}, 'B': {'allow_go': True}}
+    t_start = time.time()
+    PAGES = {'A': (pgA, 412, 915, recA), 'B': (pgB, 1280, 800, recB)}
+
+    async def on_tick(stA, stB):
+        sts = {'A': stA, 'B': stB}
+        for tag, stt in sts.items():
+            pg, w, h, rec = PAGES[tag]
+            if stt['shake'] and 'shake_prompt' not in samples:
+                samples['shake_prompt'] = tag
+                other = 'B' if tag == 'A' else 'A'
+                lastO = json.loads(PAGES[other][3]['rx'][-1]) if PAGES[other][3]['rx'] else {}
+                pa = lastO.get('pending') or {}
+                check('패 비공개: 상대 흔들기 고민 중 pending에 month/key/cards 없음', set(pa.keys()) <= {'type', 'seat'}, pa)
+                await pgA.evaluate("window.__MULTI_SPEED = 1"); await pgB.evaluate("window.__MULTI_SPEED = 1")
+                samples['slowmo_until'] = time.time() + 5.0
+                await pg.wait_for_timeout(1350)
+                await measure(pg, f'흔들기 팝업 {tag} {w}x{h}')
+                await shot(pg, f'20_hunt_shake_prompt_{tag}_{w}x{h}.png', 60)
+            if stt['shakeReveal'] and 'shake_reveal' not in samples:
+                samples['shake_reveal'] = tag
+                await shot(pg, f'20b_hunt_shake_reveal_{tag}_{w}x{h}.png', 20)
+            if stt['go'] and 'go_prompt' not in samples:
+                samples['go_prompt'] = tag
+                await pg.wait_for_timeout(1300)
+                await shot(pg, f'23_hunt_gostop_prompt_{tag}_{w}x{h}.png', 40)
+            if stt['choice'] and 'choice_prompt' not in samples:
+                samples['choice_prompt'] = tag
+                await pg.wait_for_timeout(1300)
+                await shot(pg, f'22_hunt_choice_prompt_{tag}_{w}x{h}.png', 40)
+            if stt['kukjin'] and 'kukjin_prompt' not in samples:
+                samples['kukjin_prompt'] = tag
+                await pg.wait_for_timeout(1300)
+                await shot(pg, f'24_hunt_kukjin_prompt_{tag}_{w}x{h}.png', 40)
+            if stt['bombBadges'] > 0 and stt['pending'] and stt['pending']['type'] == 'play' and stt['pending']['seat'] == stt['seat'] and 'bomb_hand' not in samples:
+                samples['bomb_hand'] = tag
+                flags[tag]['hold'] = True
+                await pg.wait_for_timeout(1400)
+                await measure(pg, f'폭탄 배지 {tag} {w}x{h}')
+                await shot(pg, f'21_hunt_bomb_ready_{tag}_{w}x{h}.png', 80)
+                await pg.click('#screen-matgo .hand-row .hcard[data-bomb="1"]', force=True)
+                await pg.wait_for_timeout(300 if time.time() < samples.get('slowmo_until', 0) else 45)
+                await shot(pg, f'21b_hunt_bomb_play_{tag}_{w}x{h}.png', 10)
+                flags[tag]['hold'] = False
+            if stt['shakeBadges'] > 0 and 'shake_hand' not in samples:
+                samples['shake_hand'] = tag
+                await pg.wait_for_timeout(1300)
+                await shot(pg, f'21c_hunt_shake_ready_{tag}_{w}x{h}.png', 60)
+        if samples.get('slowmo_until') and time.time() > samples['slowmo_until'] and not samples.get('slowmo_done'):
+            samples['slowmo_done'] = True
+            await pgA.evaluate(f"window.__MULTI_SPEED = {speed}"); await pgB.evaluate(f"window.__MULTI_SPEED = {speed}")
+
+    while rounds < args.hunt and time.time() - t_start < 170:
+        await play_until_settle(pgA, pgB, timeout=70, flagsA=flags['A'], flagsB=flags['B'], shake_answer='yes', kukjin_pi=(rounds % 2 == 0), on_tick=on_tick)
+        stA = await pgA.evaluate(STATE); stB = await pgB.evaluate(STATE)
+        if not (stA['settle'] and stB['settle']):
+            print('hunt: round did not settle within timeout', stA['screen'], stA['settle'], flush=True); break
+        rounds += 1
+        res = {stA['settleResult'], stB['settleResult']}
+        if '무승부' in res: seen['nagari'] += 1
+        else: seen['settle'] += 1
+        if 'settle' not in samples and stA['settleResult'] != '무승부':
+            samples['settle'] = True
+            await pgA.wait_for_timeout(1300)
+            await measure(pgA, '규칙사냥 정산 A 412×915'); await measure(pgB, '규칙사냥 정산 B 1280×800')
+            await shot(pgA, '25_hunt_settle_412x915.png', 80); await shot(pgB, '25_hunt_settle_1280x800.png', 80)
+        for pg, stt in ((pgA, stA), (pgB, stB)):
+            if any(x.startswith('free-charge:on') for x in stt['settleBtns']):
+                await pg.click('#settleLayer [data-act="free-charge"]'); await pg.wait_for_timeout(60)
+            elif any(x.startswith('next-round:on') for x in stt['settleBtns']):
+                await pg.click('#settleLayer [data-act="next-round"]'); await pg.wait_for_timeout(60)
+        await pgA.wait_for_timeout(350)
+        stA2 = await pgA.evaluate(STATE)
+        if stA2['screen'] == 'screen-matgo' and stA2['round'] == rounds + 1:
+            seen['rematch'] += 1
+        eA = privacy_scan(recA['rx'], 0); eB = privacy_scan(recB['rx'], 1)
+        if eA or eB:
+            check('규칙사냥 누적 프레임 패 비공개', False, (eA[:2], eB[:2])); break
+    allrx = recA['rx'] + recB['rx']
+    def has(sub): return any(sub in f for f in allrx)
+    flags_seen = {
+        'kukjin_pending': any('"pending":{"type":"kukjin"' in f for f in allrx),
+        'choose_pending': any('"pending":{"type":"choose"' in f for f in allrx),
+        'shake_pending': any('"pending":{"type":"shake"' in f for f in allrx),
+        'gostop_pending': any('"pending":{"type":"gostop"' in f for f in allrx),
+        'play_pending': any('"pending":{"type":"play"' in f for f in allrx),
+        'shakeReveal_ev': has('"t":"shakeReveal"'),
+        'bombPlay_ev': has('"t":"bombPlay"'),
+        'bbeok_ev': has('"t":"bbeok"'),
+        'jjok_ev': has('"t":"jjok"'),
+        'go_ev': has('"t":"go"'),
+        'win_ev': has('"t":"win"'),
+        'nagari_ev': has('"t":"nagari"'),
+    }
+    print('HUNT rounds:', rounds, 'flags:', json.dumps(flags_seen, ensure_ascii=False), 'samples:', samples, flush=True)
+    check('규칙 사냥: 여러 판 진행(재대결)', rounds >= 3 and seen['rematch'] >= 2, {'rounds': rounds, 'rematch': seen['rematch']})
+    check('규칙 사냥: 흔들기 확인 팝업 → 3장 공개(×2배)', flags_seen['shake_pending'] and flags_seen['shakeReveal_ev'], flags_seen)
+    check('규칙 사냥: 9월 국진 팝업(열끗↔쌍피)', flags_seen['kukjin_pending'], flags_seen)
+    check('규칙 사냥: 고/스톱 팝업 → 고(×배수)·스톱(정산)', flags_seen['gostop_pending'] and flags_seen['go_ev'] and flags_seen['win_ev'], flags_seen)
+    check('규칙 사냥: 2장 중 선택 팝업(바닥 같은 월 2장)', flags_seen['choose_pending'], flags_seen)
+    check('규칙 사냥: 폭탄(💣 배지·3장 동시 내기·4장 먹기·폭탄패 2장)', flags_seen['bombPlay_ev'], flags_seen)
+    check('규칙 사냥: 콘솔 에러 0', len([e for e in recA['errs'] + recB['errs'] if 'favicon' not in e]) == 0, (recA['errs'] + recB['errs'])[:4])
+    await ctxA.close(); await ctxB.close()
+
+
+if __name__ == '__main__':
+    asyncio.run(main())

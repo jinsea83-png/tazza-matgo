@@ -6,8 +6,8 @@ function mkRoom(ante = 5000) {
   return {
     code: '1234', status: 'waiting', ante, startMoney: ante, pointValue: engine.antePoint(ante), allowItems: true,
     players: [
-      { token: 'a', name: 'A', char: 'tiger', seat: 0, connected: true, ready: true, money: ante, free: null },
-      { token: 'b', name: 'B', char: 'dragon', seat: 1, connected: true, ready: true, money: ante, free: null }
+      { token: 'a', name: '방장', seat: 0, connected: true, ready: true, money: ante, free: null },
+      { token: 'b', name: '손님', seat: 1, connected: true, ready: true, money: ante, free: null }
     ], g: null
   };
 }

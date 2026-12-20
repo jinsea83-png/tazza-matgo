@@ -1,26 +1,28 @@
 /* ============================================================
-   타짜의 한판 (19+) 2단계 — 웹 멀티플레이 클라이언트
-   - 로비 모드(1인 COM / 2인 같이하기) · 방 만들기 · 초대 링크(?room=XXXX) · 대기실(준비/시작)
+   타짜의 한판 (19+) — 2인 전용 · 어르신 초간단 웹 멀티플레이 클라이언트
+   - 로비: 큰 이름 1칸(localStorage 자동 저장) · 큰 [🏠 새 방 만들기] · 큰 [입장하기]
+   - 초대 링크(?room=XXXX): 로비를 거치지 않고 저장된 이름(없으면 '손님')으로 즉시 입장
+   - 대기실: 큰 4자리 코드 · 아주 큰 [🔗 초대 링크 복사하기] · 손님 자동 준비 · 큰 [▶ 게임 시작]
+   - 캐릭터·아바타 없음 · 2인 실시간 맞고 전용
    - 서버가 보내는 이벤트 배치(events + 스냅샷)를 1단계와 같은 애니메이션·사운드로 재생
    - 패 비공개: 서버가 자기 손패(myHand)만 내려줌 · 상대는 장수(oppHandCount)만
    ============================================================ */
 (function () {
   'use strict';
 
-  const SESSION_KEY = 'tajja_multi_session_v1';
-  const ML = { mode: 'com', name: '플레이어 1', nameTouched: false, char: 'tiger', ante: 5000, itemsOn: true, peek: null, code: '' };
+  const SESSION_KEY = 'tajja_simple_session_v1';
+  const NAME_KEY = 'tajja_simple_name_v1';
+  const ML = { name: '', ante: 5000, itemsOn: true, code: '' };
   const O = {
     seat: 0, code: null, token: null, room: null, screen: 'lobby',
     queue: [], draining: false, pending: null, state: null,
     peekWaiters: {}, eatenSeat: 0, opponentConnected: true, reconnectTimer: null, _leaving: false,
-    lastCopied: ''
+    lastCopied: '', urlRoom: '', joinPending: null, _rejoinTries: 0, _autoJoinTried: false,
+    joinError: ''
   };
 
   /* ---------------- 유틸 ---------------- */
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])); }
-  function charName(id) { const c = CHARS.find(x => x.id === id); return c ? c.name : id; }
-  function charBg(id) { const c = CHARS.find(x => x.id === id); return c ? c.bg : '#123'; }
-  function cleanName(s, dflt) { const v = String(s == null ? '' : s).replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 10); return v || dflt; }
   function inviteUrl(code) { return location.origin + location.pathname + '?room=' + code; }
   function cardOf(k) {
     if (!k) return null;
@@ -33,7 +35,9 @@
     return c;
   }
 
-  /* ---------------- 저장(재접속) ---------------- */
+  /* ---------------- 저장(이름 · 재접속) ---------------- */
+  function loadName() { try { return String(localStorage.getItem(NAME_KEY) || ''); } catch (e) { return ''; } }
+  function saveName(v) { try { localStorage.setItem(NAME_KEY, String(v == null ? '' : v)); } catch (e) { } }
   function saveSession() { try { localStorage.setItem(SESSION_KEY, JSON.stringify({ code: O.code, token: O.token })); } catch (e) { } }
   function loadSession() { try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (e) { return null; } }
   function clearSession() { try { localStorage.removeItem(SESSION_KEY); } catch (e) { } }
@@ -75,6 +79,16 @@
     }
   }
 
+  /* ---------------- 자동 입장 오버레이 ---------------- */
+  function showAutoJoin(title, sub) {
+    const ov = $('#sbAutoJoin'); if (!ov) return;
+    const t = $('#sbAutoJoinTitle'), s = $('#sbAutoJoinSub');
+    if (t) t.textContent = title || '방에 들어가는 중…';
+    if (s) s.textContent = sub || '잠시만 기다려 주세요';
+    ov.hidden = false;
+  }
+  function hideAutoJoin() { const ov = $('#sbAutoJoin'); if (ov) ov.hidden = true; }
+
   /* ---------------- 메시지 처리 ---------------- */
   function onMessage(m) {
     switch (m.type) {
@@ -83,7 +97,9 @@
         break;
       }
       case 'room': {
-        O.room = m.room; O.code = m.room.code; O.opponentConnected = true; ML.peek = null; ML.code = m.room.code;
+        O.room = m.room; O.code = m.room.code; O.opponentConnected = true; ML.code = m.room.code;
+        O.urlRoom = m.room.code;   // 재접속 실패 시 현재 방 기준으로만 새 입장을 시도
+        O.joinPending = null; O.joinError = ''; hideAutoJoin();
         if (m.you && m.you.token) { O.token = m.you.token; O.seat = m.you.seat; saveSession(); }
         else if (m.you) { O.seat = m.you.seat; }
         O.screen = 'room';
@@ -92,7 +108,6 @@
         break;
       }
       case 'update': {
-        if (m.room) { /* reserved */ }
         O.state = m.state; O.pending = m.pending;
         O.queue.push(m);
         if (O.screen !== 'game') O.screen = 'game';
@@ -103,8 +118,8 @@
       case 'peer': {
         O.opponentConnected = !!m.connected;
         if (O.screen === 'room') { renderRoom(); }
-        if (!m.connected && m.name) toast(m.name + ' 님의 연결이 끊겼어요 · 재접속을 기다리는 중…');
-        else if (m.connected && m.name && O.screen === 'game') toast(m.name + ' 님이 다시 접속했어요');
+        if (!m.connected && m.name) toast(m.name + ' 님의 연결이 끊겼어요 · 다시 연결을 기다리는 중…');
+        else if (m.connected && m.name && O.screen === 'game') toast(m.name + ' 님이 다시 연결했어요');
         break;
       }
       case 'opponentLeft': {
@@ -113,134 +128,90 @@
       }
       case 'rejoinFail': {
         O._rejoinTries = (O._rejoinTries || 0) + 1;
-        if (O._rejoinTries <= 2) {
+        if (O._rejoinTries <= 1) {
           // 서버 재시작 직후 등 일시적일 수 있어 한 번 더 시도
           setTimeout(() => { if (O.code && O.token && ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'rejoin', code: O.code, token: O.token })); }, 900);
         } else {
           O._rejoinTries = 0;
-          returnToLobby('multi', '방이 종료되어 로비로 돌아왔어요');
+          clearSession(); O.code = null; O.token = null;
+          // 초대 링크로 들어온 경우라면 저장된 이름(없으면 손님)으로 새 손님 입장을 한 번 시도
+          if (O.urlRoom && O.urlRoom.length === 4 && !O._autoJoinTried) { attemptAutoJoin(O.urlRoom); }
+          else returnToLobby('multi', '방이 종료되어 로비로 돌아왔어요');
         }
         break;
       }
       case 'error': {
-        if (m.code === 'CHAR_TAKEN') {
-          toast(m.message || '이미 선택된 캐릭터예요');
-          if (O.screen === 'lobby' && ML.peek && ML.peek.exists) { if (ML.char === ML.peek.host.char) { const free = CHARS.find(c => c.id !== ML.peek.host.char); if (free) ML.char = free.id; } renderMultiLobby(); }
-        } else {
-          toast(m.message || '요청을 처리할 수 없어요');
+        const wasInvite = O.joinPending && O.joinPending.mode === 'invite';
+        if (O.joinPending) {
+          O.joinError = m.message || '방에 들어갈 수 없어요';
+          O.joinPending = null;
+          hideAutoJoin();
+          if (wasInvite && m.message) toast(m.message);
+        } else if (m.message) {
+          toast(m.message);
         }
+        renderLobby();
         break;
       }
       default: break;
     }
   }
 
-  /* ---------------- 로비 (모드 선택 + 2인 로비) ---------------- */
-  function setMode(mode) {
-    ML.mode = mode === 'multi' ? 'multi' : 'com';
-    $$('#modeBar .mode-btn').forEach(b => b.classList.toggle('selected', b.dataset.mode === ML.mode));
-    const com = ML.mode === 'com';
-    const cp = $('#comPane'), mp = $('#multiPane'), cf = $('#comFoot'), mf = $('#multiFoot');
-    if (cp) cp.hidden = !com; if (cf) cf.hidden = !com;
-    if (mp) mp.hidden = com; if (mf) mf.hidden = com;
-  }
-  function isMultiLobby() { return ML.mode === 'multi'; }
+  /* ---------------- 로비 (2인 실시간 맞고 전용 초간단) ---------------- */
+  function isMultiLobby() { return true; }
   function isOnlineGame() { return !!G.online && O.screen === 'game'; }
   function inOnlineContext() { return !!G.online || (O.screen === 'game'); }
 
-  function peekRoom(code) {
-    return new Promise((resolve) => {
-      const to = setTimeout(() => { if (O.peekWaiters[code]) { delete O.peekWaiters[code]; resolve(null); } }, 6000);
-      (O.peekWaiters[code] = O.peekWaiters[code] || []).push((m) => { clearTimeout(to); resolve(m); });
-      send({ type: 'peekRoom', code });
-    });
-  }
-  function autoPeek(code) {
-    return peekRoom(code).then(info => {
-      if (!info) return null;
-      info.code = info.code || code;
-      ML.peek = info;
-      if (info.exists) {
-        if (info.host && info.host.char === ML.char) { const free = CHARS.find(c => c.id !== info.host.char); if (free) ML.char = free.id; }
-        if (info.ante) ML.ante = info.ante;
-        if (typeof info.allowItems === 'boolean') ML.itemsOn = info.allowItems;
-      }
-      renderMultiLobby();
-      return info;
-    });
-  }
-
-  function renderMultiLobby() {
-    if (!$('#multiPane')) return;
-    const pk = ML.peek;
-    const lockedChar = (pk && pk.exists) ? pk.host.char : null;
-    const grid = $('#mpCharGrid');
-    if (grid) grid.innerHTML = CHARS.map(c => {
-      const sel = ML.char === c.id;
-      const locked = lockedChar === c.id;
-      const stat = locked ? '방장 선택 · 불가' : (sel ? '내 캐릭터' : '선택');
-      return `<button class="char-card${sel ? ' sel' : ''}${locked ? ' locked' : ''}" data-act="mp-pick" data-char-pick="${c.id}"${locked ? ' disabled aria-disabled="true" data-locked="1"' : ''}>
-      <span class="cav" style="background:${c.bg}">${charSVG(c.id)}</span>
-      <span class="cname">${c.name}</span>
-      <span class="cstat">${stat}</span>${sel && !locked ? '<span class="mytag">선택됨</span>' : ''}${locked ? '<span class="mytag">잠금</span>' : ''}
-    </button>`;
-    }).join('');
-    const roomAnte = (pk && pk.exists) ? pk.ante : null;
-    const anteSel = roomAnte != null ? roomAnte : ML.ante;
-    const ap = $('#mpAntePresets');
-    if (ap) ap.innerHTML = ANTE_PRESETS.map(p => `<button class="ante-btn${p.money === anteSel ? ' selected' : ''}" data-act="mp-ante" data-ante="${p.money}"${roomAnte != null ? ' disabled' : ''}><b>${fmtN(p.money)}<small>냥</small></b><span>점당 ${p.point}냥</span></button>`).join('');
-    const asum = $('#mpAnteSummary');
-    if (asum) asum.innerHTML = `1인당 <b>${fmtN(anteSel)}냥</b>으로 시작 · 1점당 <b>${antePoint(anteSel)}냥</b> 정산`;
-    const itemsOn = (pk && pk.exists) ? !!pk.allowItems : ML.itemsOn !== false;
-    const tg = $('#mpItemsToggle'); if (tg) tg.classList.toggle('on', itemsOn);
-    const txt = $('#mpItemsTxt'); if (txt) txt.textContent = itemsOn ? '켜기' : '끄기';
+  function renderLobby() {
+    if (!$('#screen-lobby')) return;
     const nm = $('#mpName'); if (nm && document.activeElement !== nm) nm.value = ML.name;
-    const cd = $('#mpCode');
-    if (cd && document.activeElement !== cd) cd.value = (pk && pk.code) ? pk.code : (ML.code || '');
-    const jb = $('#mpJoinBtn'); if (jb) jb.textContent = (pk && pk.exists) ? '이 방에 입장' : '입장';
-    const tag = $('#mpOppNote');
-    if (tag) tag.textContent = (pk && pk.exists) ? ('초대 코드 ' + pk.code) : '2인 웹 대전';
+    const ap = $('#mpAntePresets');
+    if (ap) ap.innerHTML = ANTE_PRESETS.map(p => `<button class="ante-btn${p.money === ML.ante ? ' selected' : ''}" data-act="mp-ante" data-ante="${p.money}"><b>${fmtN(p.money)}<small>냥</small></b><span>점당 ${p.point}냥</span></button>`).join('');
+    const asum = $('#mpAnteSummary');
+    if (asum) asum.innerHTML = `시작 판돈 <b>${fmtN(ML.ante)}냥</b> · 1점당 <b>${antePoint(ML.ante)}냥</b> · 두 사람이 같은 판돈으로 시작해요`;
+    const itemsOn = ML.itemsOn !== false;
+    const tg = $('#mpItemsToggle'); if (tg) tg.classList.toggle('on', itemsOn);
+    const itx = $('#mpItemsTxt'); if (itx) itx.textContent = itemsOn ? '켜기' : '끄기';
     const note = $('#mpInviteNote');
     if (note) {
-      if (pk && pk.exists) {
-        if (pk.status !== 'waiting') { note.className = 'mp-invite-note warn'; note.innerHTML = `코드 <b>${esc(pk.code)}</b> 방은 이미 대전이 시작됐어요`; }
-        else if (pk.guestJoined) { note.className = 'mp-invite-note warn'; note.innerHTML = `코드 <b>${esc(pk.code)}</b> 방은 이미 가득 찼어요`; }
-        else if (pk.hostConnected === false) { note.className = 'mp-invite-note warn'; note.innerHTML = `코드 <b>${esc(pk.code)}</b> · 방장의 연결이 잠시 끊겨 있어요. 곧 다시 연결될 수 있어요`; }
-        else {
-          note.className = 'mp-invite-note';
-          note.innerHTML = `초대 코드 <b>${esc(pk.code)}</b> · 방장 <b>${esc(pk.host.name)}</b>(${charName(pk.host.char)}) 님이 기다리는 중 · 시작 판돈 <b>${fmtN(pk.ante)}냥</b> · 아이템 <b>${pk.allowItems ? '켜짐' : '꺼짐'}</b>`;
-        }
-      } else if (pk && !pk.exists) {
-        note.className = 'mp-invite-note warn';
-        note.innerHTML = `입장 코드 <b>${esc(pk.code || '')}</b>인 방이 없어요. 코드를 확인해 주세요`;
-      } else {
-        note.className = 'mp-invite-note';
-        note.innerHTML = `방을 만들거나, 초대 코드 4자리를 입력해 입장하세요`;
-      }
+      if (O.joinError) { note.className = 'sb-join-note warn'; note.textContent = O.joinError; }
+      else { note.className = 'sb-join-note'; note.textContent = '초대 링크를 받았으면 링크만 누르면 바로 들어가요'; }
     }
   }
+  function renderMultiLobby() { renderLobby(); }
 
   function createRoom() {
     Sound.resume(); Sound.sfxClick();
-    ML.peek = null; ML.code = '';
-    const name = cleanName(ML.name, '플레이어 1');
-    ML.name = name; renderMultiLobby();
-    send({ type: 'createRoom', name, char: ML.char, ante: ML.ante, allowItems: ML.itemsOn !== false });
+    O.joinError = '';
+    send({ type: 'createRoom', name: ML.name, ante: ML.ante, allowItems: ML.itemsOn !== false });
   }
+
   function onJoinClick() {
     const cd = $('#mpCode'); const code = ((cd && cd.value) || '').replace(/\D/g, '').slice(0, 4);
     if (code.length !== 4) { toast('4자리 입장 코드를 입력해 주세요'); return; }
     Sound.resume(); Sound.sfxClick();
-    if (ML.peek && ML.peek.code === code && ML.peek.exists) {
-      if (ML.char === ML.peek.host.char) { toast('방장이 고른 캐릭터는 고를 수 없어요. 다른 캐릭터를 선택해 주세요'); return; }
-      const name = cleanName(ML.name, '플레이어 2'); ML.name = name;
-      send({ type: 'joinRoom', code, name, char: ML.char });
-      return;
-    }
-    autoPeek(code).then(info => {
-      if (!info || !info.exists) { toast('입장 코드 ' + code + '인 방을 찾을 수 없어요'); return; }
-      toast('방을 찾았어요! 캐릭터를 확인하고 [이 방에 입장]을 눌러 주세요');
-    });
+    O.joinError = ''; ML.code = code;
+    O.joinPending = { code, mode: 'manual' };
+    send({ type: 'joinRoom', code, name: ML.name });
+  }
+
+  function attemptAutoJoin(code) {
+    O._autoJoinTried = true;
+    ML.code = code; O.joinError = '';
+    const cd = $('#mpCode'); if (cd) cd.value = code;
+    O.joinPending = { code, mode: 'invite' };
+    showAutoJoin('방에 들어가는 중…', '입장 코드 ' + code + ' · 잠시만 기다려 주세요');
+    ensureSocket().then(() => {
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'joinRoom', code, name: ML.name }));
+      else { hideAutoJoin(); O.joinPending = null; toast('서버에 연결할 수 없어요'); }
+    }).catch(() => { hideAutoJoin(); O.joinPending = null; toast('서버에 연결할 수 없어요'); });
+  }
+  function cancelAutoJoin() {
+    Sound.sfxClick();
+    O.joinPending = null; O._autoJoinTried = false; hideAutoJoin();
+    try { if (ws) ws.close(); } catch (e) { }
+    ws = null; wsReady = null;
+    renderLobby();
   }
 
   /* ---------------- 대기실 ---------------- */
@@ -252,41 +223,45 @@
     const me = room.players.find(p => p.seat === O.seat) || room.players[0];
     const opp = room.players.find(p => p.seat !== me.seat);
     const isHost = me.seat === 0;
+    const inv = document.querySelector('#screen-room .sb-invite');
+    if (inv) inv.hidden = !isHost;   // 초대 링크 복사 버튼은 방장 화면 중심에 크게
     const playersEl = $('#roomPlayers');
     if (playersEl) {
       const card = (p, isMe) => `<div class="rp-card${isMe ? ' me' : ''}" data-rp-seat="${p.seat}">
-          <div class="rp-av" style="background:${charBg(p.char)}">${charSVG(p.char)}</div>
-          <div class="rp-info">
-            <div class="rp-name">${esc(p.name)} ${isMe ? '<span class="rp-badge me">나</span>' : ''}</div>
-            <div class="rp-sub">${charName(p.char)} · ${p.seat === 0 ? '방장' : '도전자'} ${p.ready ? '<span class="rp-badge ready">준비 완료</span>' : '<span class="rp-badge wait">대기</span>'}${p.connected ? '' : ' <span class="rp-badge off">연결 끊김</span>'}</div>
-          </div>
+          <div class="rp-name">${esc(p.name)} ${isMe ? '<span class="rp-badge me">나</span>' : ''}</div>
+          <div class="rp-sub">${p.seat === 0 ? '<span class="rp-badge host">방장</span>' : '<span class="rp-badge guest">손님</span>'}${p.connected ? '' : ' <span class="rp-badge off">연결 끊김</span>'}</div>
         </div>`;
-      const oppCard = opp ? card(opp, false) : `<div class="rp-card empty" id="roomOppEmpty">상대 입장을 기다리는 중…<br>초대 링크를 복사해 보내 보세요</div>`;
+      const oppCard = opp ? card(opp, false) : `<div class="rp-card empty" id="roomOppEmpty">상대를 기다리는 중…<br>초대 링크를 복사해 보내 보세요</div>`;
       playersEl.innerHTML = card(me, true) + '<div class="rp-vs">VS</div>' + oppCard;
     }
     const metaEl = $('#roomMeta');
-    if (metaEl) metaEl.innerHTML = `시작 판돈 <b>${fmtN(room.ante)}냥</b> · 1점당 <b>${fmtN(room.pointValue)}냥</b> · 아이템 사용 <b>${room.allowItems ? '켜짐' : '꺼짐'}</b>`;
+    if (metaEl) metaEl.innerHTML = `시작 판돈 <b>${fmtN(room.ante)}냥</b> · 1점당 <b>${fmtN(room.pointValue)}냥</b> · 아이템 <b>${room.allowItems ? '켜짐' : '꺼짐'}</b>`;
+
     const stEl = $('#roomStatus');
-    const canStart = !!(opp && opp.connected && opp.ready);
-    let status = '', warn = false;
-    if (!opp) status = '상대방 입장을 기다리는 중… 초대 링크를 복사해 보내 보세요';
-    else if (!opp.connected) { status = '상대방의 연결이 끊겼어요 · 재접속을 기다리는 중…'; warn = true; }
-    else if (isHost && !opp.ready) status = `상대방(${opp.name})이 [준비]를 누르면 시작할 수 있어요`;
-    else if (isHost && opp.ready) status = '상대방 준비 완료! [▶ 게임 시작]을 눌러 주세요';
-    else if (!isHost && !me.ready) status = '[준비]를 누르면 방장이 시작할 수 있어요';
-    else status = '준비 완료! 방장이 시작하기를 기다리는 중…';
-    if (stEl) { stEl.textContent = status; stEl.className = 'room-status' + (warn ? ' warn' : ''); }
+    let status = '', warn = false, big = false;
+    if (!isHost) {
+      if (opp && opp.connected) { status = '방장이 [▶ 게임 시작]을 누르면 바로 시작돼요'; big = true; }
+      else { status = '방장의 연결이 끊겼어요 · 다시 연결을 기다리는 중…'; warn = true; }
+    } else {
+      if (!opp) status = '초대 링크를 복사해서 보내면 바로 시작할 수 있어요';
+      else if (!opp.connected) { status = '손님의 연결이 끊겼어요 · 다시 들어오기를 기다리는 중…'; warn = true; }
+      else status = '손님 입장 완료! [▶ 게임 시작]을 누르세요';
+    }
+    if (stEl) { stEl.textContent = status; stEl.className = 'room-status' + (big ? ' big' : '') + (warn ? ' warn' : ''); }
+
     const btns = $('#roomBtns');
     if (btns) {
       let h = '';
-      if (isHost) h += `<button class="room-btn start" data-act="room-start" ${canStart ? '' : 'disabled'}>▶ 게임 시작</button>`;
-      else h += `<button class="room-btn ready${me.ready ? ' on' : ''}" data-act="room-ready">${me.ready ? '✔ 준비 완료' : '준비'}</button>`;
+      if (isHost) {
+        const canStart = !!(opp && opp.connected);
+        h += `<button class="room-btn start" data-act="room-start" ${canStart ? '' : 'disabled'}>▶ 게임 시작</button>`;
+      }
       h += `<button class="room-btn leave" data-act="room-leave">방 나가기</button>`;
       if (btns._sig !== h) { btns.innerHTML = h; btns._sig = h; }
     }
   }
 
-  /* ---------------- 텍스트 복사 (원터치 초대 링크/코드) ---------------- */
+  /* ---------------- 텍스트 복사 (원터치 초대 링크) ---------------- */
   async function copyText(text, okMsg) {
     O.lastCopied = text;
     window.__lastCopied = text;
@@ -307,7 +282,7 @@
     if (!btn) return;
     if (!btn.dataset.label) btn.dataset.label = btn.innerHTML;
     btn.innerHTML = text; btn.classList.add('done');
-    setTimeout(() => { if (btn.dataset.label) { btn.innerHTML = btn.dataset.label; btn.classList.remove('done'); } }, 1400);
+    setTimeout(() => { if (btn.dataset.label) { btn.innerHTML = btn.dataset.label; btn.classList.remove('done'); } }, 1600);
   }
 
   /* ---------------- 온라인 대국: 스냅샷 → G 반영 ---------------- */
@@ -323,7 +298,7 @@
     G.deck = Array.from({ length: s.deckCount || 0 }, (_, i) => ({ key: 'deck:' + i, placeholder: true }));
     G.drawn = s.drawn ? cardOf(s.drawn) : null;
     G.players = [0, 1].map(i => ({
-      seat: i, name: (s.names && s.names[i]) || ('플레이어 ' + (i + 1)), char: (s.chars && s.chars[i]) || 'tiger',
+      seat: i, name: (s.names && s.names[i]) || (i === 0 ? '방장' : '손님'),
       money: (s.money && s.money[i]) || 0,
       isHuman: i === me, isCom: false, isOnline: i !== me,
       hand: i === me ? (s.myHand || []).map(cardOf) : Array.from({ length: s.oppHandCount || 0 }, (_, k) => ({ key: 'opp:' + k, placeholder: true })),
@@ -499,7 +474,6 @@
     const items = b.items.map(i => `<span class="go-chip">${i.name} <b>+${i.pts}</b></span>`).join('');
     layer.innerHTML = `<div class="go-modal panel">
       <div class="go-head">
-        <div class="avatar" data-char="${pl.char}"></div>
         <div>
           <div class="go-name">${esc(pl.name)} <span class="score-pop">${sc}점 났어요!</span></div>
           <div class="go-sub">지금 스톱하면 ${stopScore}점 정산 · 고를 부르면 판돈이 커져요!</div>
@@ -511,7 +485,6 @@
         <button class="go-btn go" data-act="gostop-go"><span class="gb-ico">高</span><span><b>고!</b><small>한 판 더 · 다음 스톱 ${nextScore}점</small></span></button>
       </div>
     </div>`;
-    layer.querySelectorAll('[data-char]').forEach(a => a.innerHTML = charSVG(a.dataset.char));
     layer.classList.add('show');
   }
   function showKukjinPrompt(p) {
@@ -695,18 +668,22 @@
     returnToLobby('multi');
   }
   function returnToLobby(mode, msg) {
-    O.screen = 'lobby'; O.code = null; O.token = null; O.room = null; O.seat = 0; O.queue = []; O.pending = null; O.state = null; O._rejoinTries = 0;
-    ML.peek = null; ML.code = '';
+    O.screen = 'lobby'; O.code = null; O.token = null; O.room = null; O.seat = 0; O.queue = []; O.pending = null; O.state = null;
+    O._rejoinTries = 0; O._autoJoinTried = false; O.joinPending = null; O.joinError = '';
+    O.urlRoom = '';
+    ML.code = '';
     clearSession();
+    hideAutoJoin();
     G.online = false; G.pending = null; G.players = []; G.roundOver = true; G.busy = true; G.lastSettlement = null;
     ['#settleLayer', '#choiceLayer', '#shakeLayer', '#goLayer', '#peekLayer', '#eatenLayer', '#itemLayer', '#helpLayer', '#settingsLayer'].forEach(s => hideLayer(s));
     hideKukjinPopupOnline();
     const sl = $('#settleLayer'); if (sl) sl._sig = '';
     const rb = $('#roomBtns'); if (rb) rb._sig = '';
+    // 초대 링크(?room=XXXX) 주소가 남아 새로고침 때 다시 들어가지 않도록 정리
+    if (location.search) { try { history.replaceState(null, '', location.pathname); } catch (e) { } }
+    const cd = $('#mpCode'); if (cd) cd.value = '';
     if (msg) toast(msg);
-    setMode(mode || 'multi');
     renderLobby();
-    renderMultiLobby();
     show('screen-lobby');
   }
 
@@ -714,77 +691,77 @@
   function tryRejoin(saved) {
     O.code = saved.code; O.token = saved.token; O._rejoinTries = 0;
     ensureSocket().then(() => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'rejoin', code: saved.code, token: saved.token })); })
-      .catch(() => { clearSession(); O.code = null; O.token = null; });
+      .catch(() => { clearSession(); O.code = null; O.token = null; if (O.urlRoom) attemptAutoJoin(O.urlRoom); });
   }
 
   function init() {
     const gear = document.querySelector('#screen-room [data-act="open-settings"]'); if (gear) gear.innerHTML = GEAR_SVG;
+
+    // 저장된 이름 자동 채움
+    ML.name = loadName();
     const nm = $('#mpName');
-    if (nm) { nm.value = ML.name; nm.addEventListener('input', () => { ML.name = nm.value; ML.nameTouched = true; }); }
+    if (nm) {
+      nm.value = ML.name;
+      const onName = () => { ML.name = nm.value; saveName(ML.name); };
+      nm.addEventListener('input', onName);
+      nm.addEventListener('change', onName);
+      nm.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); nm.blur(); const cd = $('#mpCode'); if (cd && cd.value.replace(/\D/g, '').length !== 4) cd.focus(); } });
+    }
     const cd = $('#mpCode');
     if (cd) {
       cd.addEventListener('input', () => {
         const d = String(cd.value || '').replace(/\D/g, '').slice(0, 4);
         if (cd.value !== d) cd.value = d;
-        if (ML.peek && ML.peek.code !== d) ML.peek = null;
-        if (d.length === 4) autoPeek(d); else renderMultiLobby();
+        ML.code = d;
+        if (O.joinError) { O.joinError = ''; renderLobby(); }
       });
+      cd.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); onJoinClick(); } });
     }
-    setMode('com');
+
     const params = new URLSearchParams(location.search);
     const urlRoom = String(params.get('room') || '').replace(/\D/g, '').slice(0, 4);
     const saved = loadSession();
-    if (urlRoom.length === 4) {
-      setMode('multi');
-      ML.code = urlRoom;
-      if (!ML.nameTouched) ML.name = '플레이어 2';
-      if (nm) nm.value = ML.name;
-      if (cd) cd.value = urlRoom;
-      if (saved && saved.code === urlRoom && saved.token) { tryRejoin(saved); }
-      else { autoPeek(urlRoom); }
+    O.urlRoom = urlRoom.length === 4 ? urlRoom : '';
+
+    renderLobby();
+
+    if (O.urlRoom) {
+      // 초대 링크 접속 → 로비를 거치지 않고 저장된 이름(없으면 '손님')으로 즉시 자동 입장
+      ML.code = O.urlRoom;
+      if (cd) cd.value = O.urlRoom;
+      if (saved && saved.code === O.urlRoom && saved.token) { tryRejoin(saved); }
+      else { attemptAutoJoin(O.urlRoom); }
     } else if (saved && saved.code && saved.token) {
-      setMode('multi');
+      // 같은 주소로 새로고침 → 저장된 자리로 자동 복구
       tryRejoin(saved);
     }
-    renderMultiLobby();
-    $$('#modeBar .mode-btn').forEach(b => { if (b.dataset.mode === ML.mode) b.classList.add('selected'); });
 
     // multi.js 전용 클릭 액션 (app.js 위임과 별개)
     document.addEventListener('click', (e) => {
       const el = e.target.closest('[data-act]');
       if (!el) return;
       const a = el.dataset.act;
-      if (a === 'lobby-mode') { Sound.sfxClick(); setMode(el.dataset.mode); if (ML.mode === 'multi') renderMultiLobby(); }
-      else if (a === 'mp-pick') {
-        if (el.disabled || el.classList.contains('locked')) { toast('상대가 이미 선택한 캐릭터는 고를 수 없어요'); return; }
-        if (!CHARS.some(c => c.id === el.dataset.charPick)) return;
-        ML.char = el.dataset.charPick; Sound.sfxClick(); renderMultiLobby();
-      }
-      else if (a === 'mp-ante') {
+      if (a === 'mp-ante') {
         if (el.disabled) return;
-        ML.ante = +el.dataset.ante; Sound.sfxClick(); renderMultiLobby();
+        ML.ante = +el.dataset.ante; Sound.sfxClick(); renderLobby();
       }
       else if (a === 'mp-toggle-items') {
-        if (ML.peek && ML.peek.exists) { toast('방 설정은 방장이 정해요'); return; }
-        ML.itemsOn = ML.itemsOn === false; Sound.sfxClick(); renderMultiLobby();
+        ML.itemsOn = ML.itemsOn === false; Sound.sfxClick(); renderLobby();
       }
       else if (a === 'room-create') { createRoom(); }
       else if (a === 'room-join') { onJoinClick(); }
-      else if (a === 'room-ready') {
-        const me = O.room && O.room.players.find(p => p.seat === O.seat); if (!me) return;
-        Sound.sfxClick(); send({ type: 'ready', value: !me.ready });
-      }
       else if (a === 'room-start') { Sound.resume(); Sound.sfxClick(); send({ type: 'start' }); }
       else if (a === 'room-leave') { Sound.sfxClick(); leaveRoom(); }
       else if (a === 'copy-invite') {
         if (!O.room) return;
         const url = inviteUrl(O.room.code);
-        copyText(url, '초대 링크가 복사됐어요! 상대방에게 보내 보세요').then(ok => { if (ok) flashCopyBtn(el, '✔ 복사됨!'); });
+        copyText(url, '초대 링크가 복사됐어요! 상대방에게 보내 보세요').then(ok => { if (ok) flashCopyBtn(el, '✔ 복사됐어요!'); });
       }
       else if (a === 'copy-code') {
         if (!O.room) return;
-        copyText(String(O.room.code), '입장 코드 ' + O.room.code + '가 복사됐어요!').then(ok => { if (ok) flashCopyBtn(el, '✔ 복사됨!'); });
+        copyText(String(O.room.code), '입장 코드 ' + O.room.code + '가 복사됐어요!').then(ok => { if (ok) flashCopyBtn(el, '✔ 복사됐어요!'); });
       }
+      else if (a === 'cancel-autojoin') { cancelAutoJoin(); }
       else if (a === 'open-eaten') { O.eatenSeat = +el.dataset.seat; }
       else if (a === 'to-lobby' || a === 'exit-lobby' || a === 'next-round' || a === 'free-charge') { /* app.js 위임에서 처리 */ }
     }, true);
@@ -792,8 +769,8 @@
 
   window.Multi = {
     isMultiLobby, isOnlineGame, inOnlineContext, play, answerShake, choose, gostop, setKukjin, peek, nextRound, freeCharge, denied, toggleItems, leaveRoom, returnToLobby,
-    createRoom, onJoinClick, renderMultiLobby, renderRoom, copyText, _showSettle: showOnlineSettle,
-    _state: O, _ML: ML
+    createRoom, onJoinClick, attemptAutoJoin, cancelAutoJoin, renderLobby, renderMultiLobby, renderRoom, copyText, _showSettle: showOnlineSettle,
+    _state: O, _ML: ML, _NAME_KEY: NAME_KEY
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();

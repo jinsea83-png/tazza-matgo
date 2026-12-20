@@ -7,7 +7,7 @@
 <meta name="theme-color" content="#04120E">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>타짜의 한판 (19+) — 성인 맞고 · 1인 COM · 2인 같이하기</title>
+<title>타짜의 한판 (19+) — 성인 맞고 · 2인 실시간 맞고</title>
 <link rel="icon" type="image/png" href="icon_512.png">
 <link rel="apple-touch-icon" href="icon_512.png">
 <link rel="stylesheet" href="css/style.css">
@@ -16,10 +16,10 @@
 <body>
 <div id="stage">
 
-  <!-- ============ 1. 로비 (1인 COM 대결 · 2인 같이하기) ============ -->
+  <!-- ============ 1. 초간단 로비 (2인 실시간 맞고 전용) ============ -->
   <section class="screen" id="screen-lobby">
-    <div class="lobby-wrap">
-      <header class="lobby-top">
+    <div class="lobby-wrap sb-lobby">
+      <header class="lobby-top sb-top">
         <div class="brand">
           <div class="brand-fan">
             <div class="fan-card hcard t-gwang" data-card="3:gwang"></div>
@@ -31,91 +31,66 @@
               <h1 class="logo">타짜의 한판</h1>
               <span class="age-seal">19+</span>
             </div>
-            <p class="tagline">성인 맞고 · 1인 COM 대결 · 2인 같이하기</p>
+            <p class="tagline">2인 실시간 맞고 · 링크만 누르면 바로 시작</p>
           </div>
         </div>
         <button class="icon-btn" data-act="open-settings" aria-label="설정"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94a7.14 7.14 0 0 0 0-1.88l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.61-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.5.5 0 0 0-.5-.42h-3.84a.5.5 0 0 0-.5.42l-.36 2.54c-.58.24-1.12.56-1.62.94l-2.39-.96a.5.5 0 0 0-.61.22L2.65 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.14 7.14 0 0 0 0 1.88l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .61.22l2.39-.96c.5.38 1.04.7 1.62.94l.36 2.54a.5.5 0 0 0 .5.42h3.84a.5.5 0 0 0 .5-.42l.36-2.54c.58-.24 1.12-.56 1.62-.94l2.39.96a.5.5 0 0 0 .61-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.2A3.2 3.2 0 1 1 15.2 12 3.2 3.2 0 0 1 12 15.2z"/></svg></button>
       </header>
 
-      <!-- 모드 선택: 1인 COM 대결 / 2인 같이하기 -->
-      <nav class="mode-bar" id="modeBar" aria-label="대전 방식 선택">
-        <button class="mode-btn selected" data-act="lobby-mode" data-mode="com"><span class="mb-ico">🤖</span><b>1인 COM 대결</b><small>혼자서 컴퓨터와 맞고</small></button>
-        <button class="mode-btn" data-act="lobby-mode" data-mode="multi"><span class="mb-ico">👥</span><b>2인 같이하기</b><small>초대 코드로 친구와 1:1</small></button>
-      </nav>
-
-      <!-- 1인 COM 대결 로비 (1단계 그대로) -->
-      <main class="lobby-main" id="comPane">
-        <section class="panel box players-box">
-          <div class="players-head">
-            <h2 class="box-title"><span class="step">1</span>내 캐릭터 선택</h2>
-            <span class="opp-note">상대: 컴퓨터(COM)</span>
-          </div>
-          <div class="char-grid" id="charGrid"></div>
+      <main class="sb-main">
+        <!-- 이름: 1개만 아주 크게 · localStorage 자동 저장 · 비워도 방장/손님 자동 -->
+        <section class="panel box sb-name-box">
+          <label class="sb-label" for="mpName">내 이름 <small>한 번 쓰면 다음부터 자동으로 채워져요 · 비워도 돼요</small></label>
+          <input id="mpName" class="sb-name-input" type="text" maxlength="10" placeholder="이름 (비워 두면 방장 / 손님)" autocomplete="off" spellcheck="false" enterkeyhint="done">
         </section>
 
-        <section class="panel box ante-box">
-          <h2 class="box-title"><span class="step">2</span>시작 판돈</h2>
-          <div class="ante-presets" id="antePresets"></div>
-          <div class="ante-summary" id="anteSummary"></div>
-          <button class="items-toggle" id="lobbyItemsToggle" data-act="toggle-items"><span>🎒 아이템 사용</span><b id="lobbyItemsTxt">켜기</b></button>
-        </section>
-      </main>
-
-      <!-- 2인 같이하기 로비 -->
-      <main class="lobby-main multi-main" id="multiPane" hidden>
-        <section class="panel box players-box">
-          <div class="players-head">
-            <h2 class="box-title"><span class="step">1</span>닉네임 · 캐릭터</h2>
-            <span class="opp-note" id="mpOppNote">2인 웹 대전</span>
-          </div>
-          <div class="mp-name-row">
-            <label class="mp-label" for="mpName">닉네임</label>
-            <input id="mpName" class="mp-input" type="text" maxlength="10" placeholder="플레이어 1" autocomplete="off" spellcheck="false" enterkeyhint="done">
-          </div>
-          <div class="char-grid" id="mpCharGrid"></div>
+        <!-- 새 방 만들기: 중심 버튼 -->
+        <section class="panel box sb-create-box">
+          <h2 class="sb-title"><span class="step">1</span>새 방 만들기</h2>
+          <div class="ante-presets sb-ante" id="mpAntePresets"></div>
+          <div class="ante-summary sb-ante-sum" id="mpAnteSummary"></div>
+          <button class="items-toggle sb-items" id="mpItemsToggle" data-act="mp-toggle-items"><span>🎒 아이템 사용</span><b id="mpItemsTxt">켜기</b></button>
+          <button class="start-btn sb-create-btn" id="sbCreateBtn" data-act="room-create"><span class="btn-ico">🏠</span>새 방 만들기</button>
         </section>
 
-        <section class="panel box ante-box">
-          <h2 class="box-title"><span class="step">2</span>방 설정 · 입장</h2>
-          <div class="ante-presets mp-ante" id="mpAntePresets"></div>
-          <div class="ante-summary" id="mpAnteSummary"></div>
-          <button class="items-toggle" id="mpItemsToggle" data-act="mp-toggle-items"><span>🎒 아이템 사용</span><b id="mpItemsTxt">켜기</b></button>
-          <div class="mp-join">
-            <div class="mp-join-row">
-              <input id="mpCode" class="mp-code-input" type="tel" inputmode="numeric" maxlength="4" placeholder="입장 코드 4자리" autocomplete="off" aria-label="4자리 입장 코드">
-              <button class="mp-join-btn" id="mpJoinBtn" data-act="room-join">입장</button>
-            </div>
-            <div class="mp-invite-note" id="mpInviteNote"></div>
+        <!-- 4자리 코드로 입장 -->
+        <section class="panel box sb-join-box">
+          <h2 class="sb-title"><span class="step">2</span>친구 방에 들어가기</h2>
+          <div class="sb-join-row">
+            <input id="mpCode" class="sb-code-input" type="tel" inputmode="numeric" maxlength="4" placeholder="4자리 코드" autocomplete="off" aria-label="4자리 입장 코드">
+            <button class="sb-join-btn" id="mpJoinBtn" data-act="room-join">입장하기</button>
           </div>
+          <div class="sb-join-note" id="mpInviteNote">초대 링크를 받았으면 링크만 누르면 바로 들어가요</div>
         </section>
       </main>
 
-      <footer class="lobby-foot" id="comFoot">
-        <button class="start-btn" data-act="start-game"><span class="btn-ico">▶</span>게임 시작</button>
-      </footer>
-      <footer class="lobby-foot multi-foot" id="multiFoot" hidden>
-        <button class="start-btn" data-act="room-create"><span class="btn-ico">🏠</span>방 만들기</button>
-      </footer>
+      <div class="sb-autojoin" id="sbAutoJoin" hidden>
+        <div class="panel sb-autojoin-box">
+          <div class="sb-autojoin-spin">🎴</div>
+          <div class="sb-autojoin-title" id="sbAutoJoinTitle">방에 들어가는 중…</div>
+          <div class="sb-autojoin-sub" id="sbAutoJoinSub">잠시만 기다려 주세요</div>
+          <button class="sb-autojoin-cancel" data-act="cancel-autojoin">취소</button>
+        </div>
+      </div>
     </div>
   </section>
 
-  <!-- ============ 1-B. 대기실 (2인 같이하기 · 입장 코드 + 초대 링크) ============ -->
+  <!-- ============ 1-B. 대기실 (4자리 코드 + 큰 초대 링크 복사 + 큰 게임 시작) ============ -->
   <section class="screen table-bg" id="screen-room">
-    <div class="room-inner">
-      <div class="room-panel panel">
+    <div class="room-inner sb-room-inner">
+      <div class="room-panel panel sb-room-panel">
         <div class="room-head">
-          <div class="room-title">◆ 대기실 <span>2인 맞고 · 1:1 웹 대전</span></div>
+          <div class="room-title">◆ 대기실 <span>2인 맞고</span></div>
           <button class="icon-btn" data-act="open-settings" aria-label="설정"></button>
         </div>
-        <div class="room-code-wrap">
+        <div class="sb-room-code">
           <div class="rc-label">입장 코드</div>
           <div class="room-code" id="roomCode"></div>
-          <button class="copy-btn" data-act="copy-code">코드 복사</button>
         </div>
-        <div class="room-invite-wrap">
-          <div class="ri-label">초대 링크 <small>(상대방에게 보내면 코드가 자동으로 채워져요)</small></div>
+        <div class="sb-invite">
+          <div class="ri-label">초대 링크 <small>보내기만 하면 상대가 바로 들어와요</small></div>
           <div class="room-invite-url" id="roomInviteUrl"></div>
-          <button class="copy-btn gold" data-act="copy-invite">초대 링크 복사</button>
+          <button class="sb-copy-btn" id="sbCopyInvite" data-act="copy-invite">🔗 초대 링크 복사하기</button>
         </div>
         <div class="room-players" id="roomPlayers"></div>
         <div class="room-meta" id="roomMeta"></div>
@@ -152,14 +127,6 @@
     </div>
     <div class="set-stack">
       <div class="set-card">
-        <div class="set-title">◆ 판돈 · 게임 리셋</div>
-        <div class="set-money-line" id="setMoneyLine">시작 판돈 <b>5,000냥</b> · 1점당 <b>50냥</b></div>
-        <div class="reset-row">
-          <button class="rst-btn gold" data-act="reset-money">◉ 판돈 리셋<small id="rstMoneySmall">모두 5,000냥으로 초기화 + 새 판</small></button>
-          <button class="rst-btn red" data-act="reset-game">↻ 게임 리셋<small>판돈 유지 · 새 판</small></button>
-        </div>
-      </div>
-      <div class="set-card">
         <div class="set-title">♪ 효과음 · ◈ 족보 음성</div>
         <div class="snd-row">
           <span class="snd-name">효과음</span>
@@ -175,11 +142,9 @@
         </div>
       </div>
       <div class="set-card">
-        <div class="set-title">◆ 아이템 · 도움말</div>
+        <div class="set-title">◆ 규칙 · 도움말</div>
         <div class="set-item-row">
-          <button class="items-toggle" id="tgItems" data-act="toggle-items"><span>🎒 아이템 사용</span><b id="tgItemsTxt">켜기</b></button>
-          <button class="set-link-btn" data-act="open-item-shop">🛒 아이템 구매<small id="setItemPrice">1회 150냥 (점당 50냥 × 3배)</small></button>
-          <button class="set-link-btn help" data-act="open-help">📖 규칙·도움말</button>
+          <button class="set-link-btn help" data-act="open-help">📖 규칙·도움말 보기</button>
         </div>
       </div>
     </div>
@@ -188,7 +153,7 @@
   </div>
 </div>
 
-<!-- ============ 오버레이: 먹은 패 크게 보기 · 아이템 구매 · 규칙 도움말 · 국진 선택 ============ -->
+<!-- ============ 오버레이: 먹은 패 크게 보기 · 규칙 도움말 · 국진 선택 ============ -->
 <div id="eatenLayer" class="layer"></div>
 <div id="itemLayer" class="layer"></div>
 <div id="helpLayer" class="layer"></div>

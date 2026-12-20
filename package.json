@@ -1,8 +1,8 @@
 {
-  "name": "tazza-gostop-multi",
-  "version": "2.0.0",
+  "name": "tazza-matgo-simple",
+  "version": "1.0.0",
   "private": true,
-  "description": "타짜의 한판 (19+) — 성인 맞고 1단계 + 2단계 1:1 실시간 웹 멀티플레이 (Node.js + WebSocket)",
+  "description": "타짜의 한판 (19+) — 2인 전용 어르신 초간단 실시간 맞고 (Node.js + WebSocket) · Render 배포용",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

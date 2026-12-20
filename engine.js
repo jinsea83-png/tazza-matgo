@@ -1,7 +1,8 @@
 /* ============================================================
-   타짜의 한판 (19+) 2단계 — 서버 권한형 1:1 맞고 엔진
-   1단계(app.js)의 규칙·점수·폭탄·흔들기·국진·정산을 그대로 옮기되,
+   타짜의 한판 (19+) — 2인 전용 · 어르신 초간단 실시간 맞고 엔진
+   기존 2단계 엔진(규칙·점수·폭탄·흔들기·국진·정산)을 그대로 유지하되,
    모든 상태는 서버가 소유하고 각 플레이어에게는 자기 손패만 내려준다.
+   - 2인 실시간 대전 전용 (1인 COM 없음 · 캐릭터/아바타 없음)
    - 흐름은 제너레이터(pump)로 진행: emit(이벤트+스냅샷) / wait(입력 대기)
    - 이벤트마다 '받는 사람 기준으로 비밀을 지운 스냅샷'을 붙여 전송
    ============================================================ */
@@ -25,10 +26,6 @@ const DECK48 = (() => {
 const CARD_BY_KEY = {};
 DECK48.forEach(c => { CARD_BY_KEY[c.key] = c; });
 
-const CHARS = [
-  { id: 'tiger', name: '백호' }, { id: 'dragon', name: '청룡' }, { id: 'fox', name: '홍여우' },
-  { id: 'lion', name: '황사자' }, { id: 'crow', name: '까마귀' }, { id: 'owl', name: '부엉이' }
-];
 const ANTE_PRESETS = [
   { money: 1000, point: 10 }, { money: 5000, point: 50 }, { money: 10000, point: 100 }, { money: 50000, point: 500 }
 ];
@@ -155,7 +152,7 @@ function rawSnap(room) {
     settlement: g.settlement ? JSON.parse(JSON.stringify(g.settlement)) : null,
     nagari: !!g.nagari, readyNext: g.readyNext.slice(),
     freeLeftArr: room.players.map(p => { const today = todayKey(); const used = (p.free && p.free.date === today) ? p.free.used : 0; return Math.max(0, 3 - used); }),
-    names: room.players.map(p => p.name), chars: room.players.map(p => p.char), money: room.players.map(p => p.money)
+    names: room.players.map(p => p.name), money: room.players.map(p => p.money)
   };
 }
 /* 받는 사람(seat) 기준으로 상대 손패·더미 순서·상대 아이템 사용을 지운다 */
@@ -811,7 +808,7 @@ function tick(room, now) {
 }
 
 module.exports = {
-  DECK48, CARD_BY_KEY, CHARS, ANTE_PRESETS, THRESHOLD, ROUND_ITEM_MAX,
+  DECK48, CARD_BY_KEY, ANTE_PRESETS, THRESHOLD, ROUND_ITEM_MAX,
   antePoint, startGame, newGame, handleAction, nextRound, freeCharge, tick,
   snapshotFor, rawSnap, redact, pendingFor, takeEvents, findShakeMonths, findBombMonths,
   scoreBreakdown, currentScore, applyGo, computeSettlement, monthOf, isBombPassKey, hasKukjin, todayKey

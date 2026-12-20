@@ -9,8 +9,8 @@ function mkRoom(ante = 5000) {
   const room = {
     code: '1234', status: 'waiting', ante, startMoney: ante, pointValue: engine.antePoint(ante), allowItems: true,
     players: [
-      { token: 'a', name: '플레이어 1', char: 'tiger', seat: 0, connected: true, ready: true, money: ante, free: null },
-      { token: 'b', name: '플레이어 2', char: 'dragon', seat: 1, connected: true, ready: true, money: ante, free: null }
+      { token: 'a', name: '방장', seat: 0, connected: true, ready: true, money: ante, free: null },
+      { token: 'b', name: '손님', seat: 1, connected: true, ready: true, money: ante, free: null }
     ], g: null
   };
   return room;
@@ -42,6 +42,7 @@ function privacyCheck(room, seat) {
     assert(!json.includes('"' + k + '"'), 'leak of opponent card ' + k + ' to seat ' + seat);
   }
   assert(s.hands === undefined, 'hands must not be in snapshot');
+  assert(s.chars === undefined, 'chars must not be in snapshot (2인 전용 simple)');
   assert(Array.isArray(s.myHand), 'myHand present');
 }
 

@@ -1,8 +1,9 @@
 /* ============================================================
-   타짜의 한판 (19+) 2단계 — 1:1 실시간 웹 멀티플레이 서버
+   타짜의 한판 (19+) — 2인 전용 · 어르신 초간단 실시간 멀티 서버
    Node.js + express + ws · GitHub + Render 배포용 (외부 CDN 0)
-   - 정적 파일: public/ (화투패 WebP 48장·음성·1단계 UI 그대로)
-   - WebSocket /ws: 방 생성·입장·대기실·서버 권한형 대국
+   - 2인 실시간 맞고 전용 (1인 COM 모드 없음 · 캐릭터/아바타 없음)
+   - 링크(?room=XXXX)만 누르면 저장된 이름(없으면 '손님')으로 바로 입장
+   - 게스트는 입장 즉시 준비 완료 → 방장이 [▶ 게임 시작] 하나만 누르면 시작
    - 패 비공개: 각 플레이어에게 자기 손패(myHand)만, 상대는 장수(oppHandCount)만 전송
    ============================================================ */
 'use strict';
@@ -33,18 +34,16 @@ function code4() {
   throw new Error('no free room code');
 }
 function cleanName(s, dflt) {
-  const v = String(s == null ? '' : s).replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 12);
+  const v = String(s == null ? '' : s).replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 10);
   return v || dflt;
 }
-function charName(id) { const c = engine.CHARS.find(x => x.id === id); return c ? c.name : id; }
-function validChar(c) { return engine.CHARS.some(x => x.id === c); }
 function validAnte(a) { return engine.ANTE_PRESETS.some(x => x.money === a); }
 
 function roomPublic(room) {
   return {
     code: room.code, ante: room.ante, pointValue: room.pointValue, allowItems: room.allowItems, status: room.status,
     round: room.g ? room.g.round : 0, hostSeat: 0,
-    players: room.players.map(p => ({ seat: p.seat, name: p.name, char: p.char, connected: !!p.connected, ready: !!p.ready }))
+    players: room.players.map(p => ({ seat: p.seat, name: p.name, connected: !!p.connected }))
   };
 }
 function roomInfo(room) {
@@ -52,7 +51,7 @@ function roomInfo(room) {
   const h = room.players[0];
   return {
     ok: true, exists: true, code: room.code, ante: room.ante, pointValue: room.pointValue, allowItems: room.allowItems,
-    status: room.status, guestJoined: room.players.length > 1, host: { name: h.name, char: h.char }, hostConnected: !!h.connected
+    status: room.status, guestJoined: room.players.length > 1, host: { name: h.name }, hostConnected: !!h.connected
   };
 }
 
@@ -65,7 +64,7 @@ function peerOf(room, player) { return room.players.find(p => p !== player); }
 function broadcastRoom(room) {
   for (const p of room.players) {
     // you.token은 각자 본인 소켓에만 내려보낸다(재접속 복구용 · 상대에게는 절대 전달하지 않음)
-    send(p.ws, { type: 'room', room: roomPublic(room), you: { seat: p.seat, name: p.name, char: p.char, token: p.token } });
+    send(p.ws, { type: 'room', room: roomPublic(room), you: { seat: p.seat, name: p.name, token: p.token } });
   }
 }
 
@@ -109,17 +108,16 @@ function handleMessage(ws, msg) {
   const me = room ? room.players.find(p => p.token === b.token) : null;
 
   switch (type) {
-    /* ---- 대기실 정보 조회 (입장 코드 / 초대 링크) ---- */
+    /* ---- 대기실 정보 조회 (입장 코드 확인용) ---- */
     case 'peekRoom': {
       const code = String(msg.code || '').replace(/\D/g, '').slice(0, 4);
       send(ws, Object.assign({ type: 'roomInfo', code }, roomInfo(rooms.get(code))));
       return;
     }
 
-    /* ---- 방 만들기 (방장 = seat 0) ---- */
+    /* ---- 방 만들기 (방장 = seat 0 · 이름 비우면 '방장') ---- */
     case 'createRoom': {
       if (room && me) handleLeave(ws, room, me, true);
-      const char = validChar(msg.char) ? msg.char : 'tiger';
       const ante = validAnte(+msg.ante) ? +msg.ante : 5000;
       const r = {
         code: code4(), createdAt: Date.now(), updatedAt: Date.now(), status: 'waiting',
@@ -127,40 +125,33 @@ function handleMessage(ws, msg) {
         players: [], g: null
       };
       const host = {
-        token: randToken(), name: cleanName(msg.name, '플레이어 1'), char, seat: 0, ws: null, connected: true, ready: false,
+        token: randToken(), name: cleanName(msg.name, '방장'), seat: 0, ws: null, connected: true,
         money: ante, free: null
       };
       r.players.push(host); rooms.set(r.code, r); bind(ws, r, host);
-      send(ws, { type: 'room', room: roomPublic(r), you: { seat: 0, token: host.token, name: host.name, char: host.char }, created: true });
+      send(ws, { type: 'room', room: roomPublic(r), you: { seat: 0, token: host.token, name: host.name }, created: true });
       return;
     }
 
-    /* ---- 방 입장 (초대 링크 ?room=XXXX / 코드 입력) ---- */
+    /* ---- 방 입장 (초대 링크 ?room=XXXX 즉시 자동 입장 / 코드 입력) ---- */
     case 'joinRoom': {
       const code = String(msg.code || '').replace(/\D/g, '').slice(0, 4);
       const r = rooms.get(code);
-      if (!r) { send(ws, { type: 'error', code: 'ROOM_NOT_FOUND', message: '입장 코드 ' + code + '인 방을 찾을 수 없어요' }); return; }
+      if (!r) { send(ws, { type: 'error', code: 'ROOM_NOT_FOUND', message: '입장 코드 ' + (code || '') + '인 방을 찾을 수 없어요' }); return; }
       // 같은 token으로 재입장(새로고침 등)
       const again = msg.token ? r.players.find(p => p.token === msg.token) : null;
       if (again) {
         bind(ws, r, again);
         const peer = peerOf(r, again);
         if (peer) send(peer.ws, { type: 'peer', connected: true, name: again.name });
-        if (r.status === 'waiting') send(ws, { type: 'room', room: roomPublic(r), you: { seat: again.seat, token: again.token, name: again.name, char: again.char } });
+        if (r.status === 'waiting') send(ws, { type: 'room', room: roomPublic(r), you: { seat: again.seat, token: again.token, name: again.name } });
         else sendState(ws, r, again.seat);
         return;
       }
+      if (r.status !== 'waiting') { send(ws, { type: 'error', code: 'IN_PROGRESS', message: '이미 게임이 시작된 방이에요' }); return; }
       if (r.players.length >= 2) { send(ws, { type: 'error', code: 'ROOM_FULL', message: '방이 이미 가득 찼어요' }); return; }
-      if (r.status !== 'waiting') { send(ws, { type: 'error', code: 'IN_PROGRESS', message: '이미 대전이 시작된 방이에요' }); return; }
-      const host = r.players[0];
-      const char = validChar(msg.char) ? msg.char : null;
-      if (!char) { send(ws, { type: 'error', code: 'BAD_CHAR', message: '캐릭터를 선택해 주세요' }); return; }
-      if (char === host.char) {
-        send(ws, { type: 'error', code: 'CHAR_TAKEN', message: host.name + ' 님이 선택한 캐릭터(' + charName(host.char) + ')는 고를 수 없어요' });
-        return;
-      }
       const guest = {
-        token: randToken(), name: cleanName(msg.name, '플레이어 2'), char, seat: 1, ws: null, connected: true, ready: false,
+        token: randToken(), name: cleanName(msg.name, '손님'), seat: 1, ws: null, connected: true,
         money: r.startMoney, free: null
       };
       r.players.push(guest); bind(ws, r, guest);
@@ -168,16 +159,10 @@ function handleMessage(ws, msg) {
       return;
     }
 
-    /* ---- 대기실: 닉네임·캐릭터 변경 / 방 설정(방장) ---- */
+    /* ---- 대기실: 이름 변경 / 방 설정(방장) ---- */
     case 'roomUpdate': {
       if (!room || !me || room.status !== 'waiting') return;
-      if (msg.name !== undefined) me.name = cleanName(msg.name, me.seat === 0 ? '플레이어 1' : '플레이어 2');
-      if (msg.char !== undefined) {
-        if (!validChar(msg.char)) { send(ws, { type: 'error', message: '없는 캐릭터예요' }); return; }
-        const other = peerOf(room, me);
-        if (other && other.char === msg.char) { send(ws, { type: 'error', code: 'CHAR_TAKEN', message: other.name + ' 님이 이미 선택한 캐릭터예요' }); return; }
-        me.char = msg.char;
-      }
+      if (msg.name !== undefined) me.name = cleanName(msg.name, me.seat === 0 ? '방장' : '손님');
       if (me.seat === 0) {
         if (msg.ante !== undefined && validAnte(+msg.ante)) {
           room.ante = +msg.ante; room.startMoney = room.ante; room.pointValue = engine.antePoint(room.ante);
@@ -190,23 +175,13 @@ function handleMessage(ws, msg) {
       return;
     }
 
-    /* ---- 대기실: 준비 ---- */
-    case 'ready': {
-      if (!room || !me || room.status !== 'waiting') return;
-      me.ready = msg.value === undefined ? !me.ready : !!msg.value;
-      room.updatedAt = Date.now();
-      broadcastRoom(room);
-      return;
-    }
-
-    /* ---- 대기실: 게임 시작(방장) ---- */
+    /* ---- 대기실: 게임 시작(방장) — 게스트는 입장 즉시 준비 완료 ---- */
     case 'start': {
       if (!room || !me || room.status !== 'waiting') return;
       if (me.seat !== 0) { send(ws, { type: 'error', message: '방장만 시작할 수 있어요' }); return; }
-      if (room.players.length < 2) { send(ws, { type: 'error', message: '상대방이 입장하기를 기다리는 중이에요' }); return; }
+      if (room.players.length < 2) { send(ws, { type: 'error', message: '손님이 입장하기를 기다리는 중이에요' }); return; }
       const guest = playerOf(room, 1);
-      if (!guest.connected) { send(ws, { type: 'error', message: '상대방 연결을 기다리는 중이에요' }); return; }
-      if (!guest.ready) { send(ws, { type: 'error', code: 'NOT_READY', message: '상대방이 준비를 누르면 시작할 수 있어요' }); return; }
+      if (!guest.connected) { send(ws, { type: 'error', message: '손님 연결을 기다리는 중이에요' }); return; }
       room.updatedAt = Date.now();
       engine.startGame(room);
       flushUpdate(room);   // 첫 update(deal…) → 양쪽 클라이언트가 대국 화면으로 전환
@@ -223,7 +198,7 @@ function handleMessage(ws, msg) {
       const peer = peerOf(r, p);
       if (peer) send(peer.ws, { type: 'peer', connected: true, name: p.name });
       if (r.status === 'waiting') {
-        send(ws, { type: 'room', room: roomPublic(r), you: { seat: p.seat, token: p.token, name: p.name, char: p.char }, rejoined: true });
+        send(ws, { type: 'room', room: roomPublic(r), you: { seat: p.seat, token: p.token, name: p.name }, rejoined: true });
       } else {
         const seat = p.seat;
         send(ws, {
@@ -288,9 +263,10 @@ function handleLeave(ws, room, player, silent) {
     rooms.delete(room.code);
     return;
   }
-  // 대기실: 남은 사람이 방장이 된다
+  // 대기실: 남은 사람이 방장이 된다 (기본 이름 '손님'이었다면 '방장'으로)
   const rem = room.players[0];
-  rem.seat = 0; rem.ready = false;
+  rem.seat = 0;
+  if (rem.name === '손님') rem.name = '방장';
   broadcastRoom(room);
 }
 
@@ -305,9 +281,6 @@ function onClose(ws) {
   room.updatedAt = Date.now();
   const peer = peerOf(room, p);
   if (peer) send(peer.ws, { type: 'peer', connected: false, name: p.name });
-  if (room.status === 'waiting' && p.seat === 0) {
-    // 방장이 대기실에서 끊김 → 게스트에게 알림 (10분 유예 후 정리는 아래 청소 타이머)
-  }
 }
 
 wss.on('connection', (ws) => {
@@ -369,6 +342,6 @@ app.get(/^\/(?!api\/|ws).*$/, (req, res, next) => {
 });
 app.use((req, res) => { res.status(404).json({ ok: false, error: 'not found' }); });
 
-server.listen(PORT, () => { console.log('[tazza-multi] listening on http://localhost:' + PORT); });
+server.listen(PORT, () => { console.log('[tazza-matgo-simple] listening on http://localhost:' + PORT); });
 
 module.exports = { app, server, rooms };

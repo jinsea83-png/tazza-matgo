@@ -1,6 +1,7 @@
 /* ============================================================
-   타짜의 한판 (19+) — 성인 맞고 1:1 (컴퓨터 대결 · 밝은 에메랄드 화투판 · 어르신 가독성 우선)
-   서버 없이 단독 실행 (외부 요청 0, 모든 그래픽·효과음·음성 내장)
+   타짜의 한판 (19+) — 2인 전용 · 어르신 초간단 실시간 맞고 UI
+   - 기존 2단계 인게임 본체·규칙·연출은 그대로 유지 (아바타만 제거)
+   - 1인 COM 로비/모드 선택 없음 · 로비/대기실은 multi.js가 담당
    ============================================================ */
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -223,7 +224,6 @@ function infoBlockHTML(seat, opts = {}) {
   const meSeat = (opts.meSeat != null) ? opts.meSeat : (G.players[G.viewSeat] ? G.viewSeat : 0);
   const gc = G.goCount[seat] || 0;
   return `<div class="pblock info-main">
-      <div class="avatar" data-char="${p.char}"></div>
       <div class="pinfo">
         <div class="pname">${p.name} ${tagHTML(seat, meSeat)}</div>
         <div class="chips">${chipsHTML(seat, opts)}</div>
@@ -285,7 +285,6 @@ function openEaten(seat) {
     ${kuk}
     <div class="ev-grid">${secs}</div>
   </div>`;
-  layer.querySelectorAll('[data-char]').forEach(el => el.innerHTML = charSVG(el.dataset.char));
   layer.classList.add('show');
 }
 function closeEaten() { hideLayer('#eatenLayer'); }
@@ -498,7 +497,6 @@ function render() {
   }
   gi.innerHTML = gameInnerHTML();
   gi.querySelectorAll('[data-back]').forEach(el => el.innerHTML = backSVG());
-  gi.querySelectorAll('[data-char]').forEach(el => el.innerHTML = charSVG(el.dataset.char));
   G.just.clear();
   layoutGame();
   requestAnimationFrame(() => { if (G.players.length && !$('#screen-lobby').classList.contains('active')) layoutGame(); });
@@ -661,32 +659,8 @@ function givePiFrom(from, toList) {
 
 /* ---------------- 턴 진행 ---------------- */
 function newGameFromLobby() {
-  G.mode = 'matgo';
-  G.online = false; G.pending = null;
-  G.startMoney = Lobby.ante; G.pointValue = antePoint(Lobby.ante);
-  const myChar = Lobby.pick || 'tiger';
-  const freeChars = CHARS.map(c => c.id).filter(id => id !== myChar);
-  const cid = freeChars[Math.floor(Math.random() * freeChars.length)];
-  const c = CHARS.find(x => x.id === cid);
-  G.players = [
-    { seat: 0, name: '플레이어 1', char: myChar, isHuman: true, isCom: false, money: G.startMoney, hand: [], eaten: [] },
-    { seat: 1, name: '컴퓨터 ' + c.name, char: cid, isHuman: false, isCom: true, money: G.startMoney, hand: [], eaten: [] }
-  ];
-  G.round = 1; G.roundMult = 1; G.pendingMult = null;
-  G.players.forEach(p => p.money = G.startMoney);
-  G.items = { undo: ITEM_MAX, peek: ITEM_MAX }; G.undoStack = [];
-  G.roundUsed = { undo: 0, peek: 0 };
-  G.allowItems = Lobby.itemsOn !== false;
-  G.kukjinPi = G.players.map(() => false);
-  G.floorSlots = Array(FLOOR_SLOT_COUNT).fill(null);
-  G.handSlots = G.players.map(() => Array(HAND_SLOT_COUNT).fill(null));
-  G.injected = 0; G.debtForgiven = 0;
-  G.lastSettlement = null; G.log = [];
-  G.floor = []; G.deck = []; G.beokkBy = {}; G.lastTaker = null; G.roundOver = false; G.goCount = []; G.lastGoScore = []; G.mult = []; G.shaken = new Set(); G.viewSeat = 0;
-  hideKukjinPopup();
-  show('screen-matgo');
-  G.busy = true; render();
-  startRound();
+  // 이 버전은 2인 실시간 맞고 전용 — 1인 COM 대결은 제공하지 않는다
+  toast('2인 실시간 맞고 전용이에요. [🏠 새 방 만들기]로 시작해 주세요');
 }
 function cancelPending() {
   hideLayer('#choiceLayer'); hideLayer('#goLayer'); hideLayer('#settleLayer'); hideCover();
@@ -750,12 +724,10 @@ function showPassCover(seat) {
     const p = G.players[seat];
     const el = $('#passCover');
     el.innerHTML = `<div class="cover-card panel">
-      <div class="cover-av avatar" data-char="${p.char}"></div>
       <div class="cover-title">플레이어 ${seat + 1} 차례입니다</div>
       <div class="cover-sub">기기를 플레이어 ${seat + 1}에게 넘겨주세요 · 버튼을 누르면 패가 보여요</div>
       <button class="start-btn cover-btn" data-act="cover-ok"><span class="btn-ico">▶</span>패 보기</button>
     </div>`;
-    el.querySelectorAll('[data-char]').forEach(a => a.innerHTML = charSVG(a.dataset.char));
     el.classList.add('show');
     layoutCover();
   });
@@ -1132,7 +1104,6 @@ function askGoStop(seat, sc) {
     const layer = $('#goLayer');
     layer.innerHTML = `<div class="go-modal panel">
       <div class="go-head">
-        <div class="avatar" data-char="${p.char}"></div>
         <div>
           <div class="go-name">${p.name} <span class="score-pop">${sc}점 났어요!</span></div>
           <div class="go-sub">지금 스톱하면 ${stopScore}점 정산 · 고를 부르면 판돈이 커져요!</div>
@@ -1144,7 +1115,6 @@ function askGoStop(seat, sc) {
         <button class="go-btn go" data-act="gostop-go"><span class="gb-ico">高</span><span><b>고!</b><small>한 판 더 · 다음 스톱 ${nextScore}점</small></span></button>
       </div>
     </div>`;
-    layer.querySelectorAll('[data-char]').forEach(a => a.innerHTML = charSVG(a.dataset.char));
     layer.classList.add('show');
   });
 }
@@ -1677,32 +1647,11 @@ function openHelp() {
   layer.classList.add('show');
 }
 
-/* ---------------- 로비 (맞고 1:1 전용) ---------------- */
-function anteSummaryHTML() {
-  const pt = antePoint(Lobby.ante);
-  return `1인당 <b>${fmtN(Lobby.ante)}냥</b>으로 시작 · 1점당 <b>${pt}냥</b> 정산`;
-}
+/* ---------------- 로비 (2인 실시간 맞고 전용 · multi.js 담당) ---------------- */
 function renderLobby() {
-  const ap = $('#antePresets');
-  if (ap) ap.innerHTML = ANTE_PRESETS.map(p => `<button class="ante-btn ${p.money === Lobby.ante ? 'selected' : ''}" data-act="ante" data-ante="${p.money}"><b>${fmtN(p.money)}<small>냥</small></b><span>점당 ${p.point}냥</span></button>`).join('');
-  const asum = $('#anteSummary'); if (asum) asum.innerHTML = anteSummaryHTML();
-  const grid = $('#charGrid');
-  if (grid) grid.innerHTML = CHARS.map(c => {
-    const sel = Lobby.pick === c.id;
-    return `<button class="char-card ${sel ? 'sel' : ''}" data-act="pick" data-char-pick="${c.id}">
-      <span class="cav" style="background:${c.bg}">${charSVG(c.id)}</span>
-      <span class="cname">${c.name}</span>
-      <span class="cstat">${sel ? '내 캐릭터' : '선택'}</span>${sel ? '<span class="mytag">선택됨</span>' : ''}
-    </button>`;
-  }).join('');
-  const fn = $('#footNote'); if (fn) fn.textContent = `컴퓨터(COM)와 1:1 맞고 · 시작 판돈 ${fmtN(Lobby.ante)}냥 · 점당 ${antePoint(Lobby.ante)}냥`;
+  // 초간단 로비 렌더는 multi.js가 담당한다
+  if (window.Multi && window.Multi.renderLobby) window.Multi.renderLobby();
   updateSettingsUI();
-}
-function pickChar(id) {
-  if (!CHARS.some(c => c.id === id)) return;
-  Lobby.pick = id;
-  Sound.sfxClick();
-  renderLobby();
 }
 
 /* ---------------- 화면 전환 ---------------- */
@@ -1799,9 +1748,7 @@ document.addEventListener('click', (e) => {
   else if (act === 'toggle-voice') { Sound.resume(); Sound.setVoiceOn(!Sound.voiceOn); updateSettingsUI(); render(); }
   else if (act === 'toggle-sfx-set') { Sound.resume(); Sound.setOn(!Sound.on); Sound.sfxClick(); updateSettingsUI(); }
   else if (act === 'toggle-voice-set') { Sound.resume(); Sound.setVoiceOn(!Sound.voiceOn); if (Sound.voiceOn) Sound.speak('godori'); updateSettingsUI(); }
-  else if (act === 'ante') { Sound.sfxClick(); Lobby.ante = +el.dataset.ante; renderLobby(); }
-  else if (act === 'pick') { pickChar(el.dataset.charPick); }
-  else if (act === 'start-game') { Sound.resume(); Sound.sfxClick(); if (window.Multi && Multi.isMultiLobby()) Multi.createRoom(); else newGameFromLobby(); }
+  else if (act === 'start-game') { Sound.resume(); Sound.sfxClick(); if (window.Multi) Multi.createRoom(); }
   else if (act === 'test-voice') { Sound.resume(); Sound.speak(el.dataset.v); }
 });
 /* 설정 슬라이더 (포인터 드래그) */
@@ -1829,7 +1776,6 @@ window.addEventListener('resize', () => { if (G.players.length && !$('#screen-lo
 /* ---------------- 초기화 ---------------- */
 function initApp() {
   $$('#screen-lobby .hcard[data-card]').forEach(el => { el.classList.add('t-' + el.dataset.card.split(':')[1]); el.innerHTML = cardSVG(el.dataset.card); });
-  renderLobby();
   $('#sfxSlider') && bindSlider($('#sfxSlider'), v => Sound.setVol(v));
   $('#voiceSlider') && bindSlider($('#voiceSlider'), v => Sound.setVoiceVol(v));
   updateSettingsUI();
@@ -1839,4 +1785,4 @@ initApp();
 
 /* 테스트/검증용 핸들 (UI에는 노출되지 않음) */
 window.__G = G;
-window.__api = { G, DECK48, ANTE_PRESETS, ITEM_MAX, ROUND_ITEM_MAX, antePoint, askGoStop, flipDeckCard, comGoStop, comChooseCard, comPickFloor, findShakeMonths, findBombMonths, fixTripleFloor, chooseFloor, doTake, beokkPenalty, beokkEat, jappeok, jjokBonus, ttadakBonus, sseulBonus, CARD_BY_KEY, Lobby, startRound, beginTurn, endTurn, resolvePlayedCard, doBomb, declareShake, settleWin, finishByExhaustion, nagari, nextRound, backToLobby, scoreBreakdown, currentScore, applyGo, computeSettlement, settlementStamps, newGameFromLobby, resetMoney, resetGame, useUndo, usePeek, takeUndoSnapshot, render, renderLobby, show, cardSVG, backSVG, charSVG, threshold, Sound, fxShout, layoutGame, setKukjin, autoKukjin, bestKukjinPi, isKukjinPi, hasKukjin, jokboProgress, kindCounts, freeChargeState, freeChargeRemaining, consumeFreeCharge, todayKey, useFreeCharge, itemPrice, itemAllowed, roundItemLeft, openItemShop, buyItem, openHelp, openEaten, toggleItems, syncFloorSlots, syncHandSlots, floorPrefOrder, humanPlay, humanShake, humanBomb, askShake, revealShake, showKukjinPopup, hideKukjinPopup, makeBombPassCard, isBombPass, monthEatenCount, survDotHTML };
+window.__api = { G, DECK48, ANTE_PRESETS, ITEM_MAX, ROUND_ITEM_MAX, antePoint, askGoStop, flipDeckCard, comGoStop, comChooseCard, comPickFloor, findShakeMonths, findBombMonths, fixTripleFloor, chooseFloor, doTake, beokkPenalty, beokkEat, jappeok, jjokBonus, ttadakBonus, sseulBonus, CARD_BY_KEY, Lobby, startRound, beginTurn, endTurn, resolvePlayedCard, doBomb, declareShake, settleWin, finishByExhaustion, nagari, nextRound, backToLobby, scoreBreakdown, currentScore, applyGo, computeSettlement, settlementStamps, newGameFromLobby, resetMoney, resetGame, useUndo, usePeek, takeUndoSnapshot, render, renderLobby, show, cardSVG, backSVG, threshold, Sound, fxShout, layoutGame, setKukjin, autoKukjin, bestKukjinPi, isKukjinPi, hasKukjin, jokboProgress, kindCounts, freeChargeState, freeChargeRemaining, consumeFreeCharge, todayKey, useFreeCharge, itemPrice, itemAllowed, roundItemLeft, openItemShop, buyItem, openHelp, openEaten, toggleItems, syncFloorSlots, syncHandSlots, floorPrefOrder, humanPlay, humanShake, humanBomb, askShake, revealShake, showKukjinPopup, hideKukjinPopup, makeBombPassCard, isBombPass, monthEatenCount, survDotHTML };
