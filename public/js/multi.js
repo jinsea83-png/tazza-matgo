@@ -413,23 +413,40 @@
       case 'deal':
         hideLayer('#settleLayer'); { const sl = $('#settleLayer'); if (sl) sl._sig = ''; }
         promptKey = 'none'; hideKukjinPopupOnline(); hideLayer('#choiceLayer'); hideLayer('#shakeLayer'); hideLayer('#goLayer');
+        clearThreatBadge();
         renderOnline(); break;
       case 'turn': renderOnline(); if (ev.seat === O.seat) Sound.sfxTurn(); break;
       case 'sync': renderOnline(); break;
-      case 'slap': renderOnline(); Sound.sfxSlap(); await wait(350); break;
+      case 'slap': renderOnline(); if (ev.matched) Sound.sfxJjak(); else Sound.sfxPukeok(); await wait(350); break;
       case 'eat': renderOnline(); Sound.sfxEat(); await wait(170); break;
       case 'kukjinSet': renderOnline(); toast(ev.asPi ? '9월 국진 → 쌍피(피 2장)로 전환!' : '9월 국진 → 열끗(1장)으로 전환!'); await wait(40); break;
       case 'announce': { const a = ANNOUNCE_ON[ev.kind]; if (a) { fxShout(a.text, a.kind); Sound.sfxShout(); Sound.speak(a.voice); } await wait(520); break; }
+      case 'threat': {
+        renderOnline();
+        // 상대방이 족보 2장을 모아 1장만 남았을 때만 비상 경고 (내가 그 족보 패를 1장 이상 먹었으면 표시하지 않음)
+        if (ev.seat !== O.seat) {
+          if (eatenSetCount(ev.seat, ev.kind) === 2 && eatenSetCount(O.seat, ev.kind) === 0) {
+            fxThreat(ev.kind); Sound.sfxSiren();
+            await wait(900);
+          }
+        }
+        syncThreatBanners();
+        break;
+      }
+      case 'bonusDeal': renderOnline(); fxShout('보너스 패!', 'gold'); Sound.sfxEat(); await wait(520); break;
+      case 'bonusPlay': renderOnline(); fxShout(ev.piVal === 3 ? '보너스 3피!' : '보너스 쌍피!', 'gold'); Sound.sfxEat(); await wait(520); break;
+      case 'bonusSupply': renderOnline(); Sound.sfxFlip(); await wait(360); break;
+      case 'bonusFlip': renderOnline(); fxShout(ev.piVal === 3 ? '보너스 3피!' : '보너스 쌍피!', 'gold'); Sound.sfxEat(); await wait(460); break;
       case 'flip': renderOnline(); Sound.sfxFlip(); await wait(330); break;
       case 'flipLand': renderOnline(); if (ev.slap) Sound.sfxSlap(); await wait(ev.slap ? 360 : 140); break;
-      case 'bbeok': renderOnline(); fxShout('뻑!', 'red'); Sound.sfxBeokk(); if (!ev.quiet) Sound.speak('bbeok'); await wait(420); break;
-      case 'piMove': renderOnline(); await wait(ev.ms || 260); break;
+      case 'bbeok': renderOnline(); fxShout('뻑!', 'red'); Sound.sfxBeokk(); Sound.sfxPpujik(); if (!ev.quiet) Sound.speak('bbeok'); await wait(420); break;
+      case 'piMove': renderOnline(); if (ev.moved) Sound.sfxNaenwa(); await wait(ev.ms || 260); break;
       case 'bbeokEat': renderOnline(); fxShout('뻑 한꺼번에!', 'red'); Sound.sfxBeokk(); Sound.speak('bbeok'); await wait(420); break;
-      case 'jappeok': renderOnline(); fxShout('자뻑!', 'red'); Sound.sfxBeokk(); Sound.speak('jappeok'); await wait(420); break;
+      case 'jappeok': renderOnline(); fxShout('자뻑!', 'red'); Sound.sfxBeokk(); Sound.sfxPpujik(); Sound.speak('jappeok'); await wait(420); break;
       case 'jjok': renderOnline(); fxShout('쪽!', 'blue'); Sound.sfxShout(); Sound.speak('jjok'); await wait(380); break;
       case 'ttadak': renderOnline(); fxShout('따닥!', 'blue'); Sound.sfxShout(); Sound.speak('ttadak'); await wait(380); break;
       case 'sseul': renderOnline(); fxShout('쓸! 판쓸이', 'gold'); Sound.sfxShout(); Sound.speak('sseul'); await wait(400); break;
-      case 'bombPlay': renderOnline(); Sound.sfxSlap(); await wait(260); fxShout('💣 폭탄!', 'gold'); Sound.sfxBomb(); Sound.speak('poktan'); await wait(560); break;
+      case 'bombPlay': renderOnline(); Sound.sfxSlap(); await wait(260); fxShout('💣 폭탄!', 'gold'); Sound.sfxBomb(); Sound.sfxPeong(); Sound.speak('poktan'); await wait(560); break;
       case 'bombEat': renderOnline(); Sound.sfxEat(); await wait(220); break;
       case 'bombMult': renderOnline(); Sound.sfxGo(); await wait(240); break;
       case 'bombPasses': renderOnline(); fxShout('💣 폭탄패 2장!', 'blue'); await wait(420); break;
@@ -440,12 +457,32 @@
       }
       case 'bombpass': renderOnline(); fxShout('💣 폭탄패 뒤집기!', 'blue'); await wait(320); break;
       case 'go': renderOnline(); fxShout('고!', 'red'); Sound.sfxGo(); Sound.speak('go'); await wait(520); break;
+      case 'stop': renderOnline(); fxShout('스톱!', 'gold'); Sound.sfxStop(); Sound.speak('stop'); await wait(460); break;
       case 'chongtong': renderOnline(); fxShout('총통!', 'gold'); Sound.speak('chongtong'); Sound.sfxGo(); await wait(600); break;
       case 'win': renderOnline(); fxShout(ev.via === 'chongtong' ? '총통!' : '승리!', 'gold'); Sound.sfxWin(); await wait(700); break;
       case 'nagari': renderOnline(); Sound.sfxNagari(); fxShout('나가리!', 'blue'); Sound.speak('sseul'); await wait(650); break;
       case 'wait': await wait(ev.ms || 0); break;
       default: break;
     }
+  }
+
+  /* ---------------- 족보 임박 비상 경고 (클라이언트 파생 상태) ---------------- */
+  const JOKBO_SET_DEF = {
+    cho: { kind: 'tti', ribbon: 'g', months: [4, 5, 7] },
+    hong: { kind: 'tti', ribbon: 'h', months: [1, 2, 3] },
+    cheong: { kind: 'tti', ribbon: 'c', months: [6, 9, 10] },
+    godeuli: { kind: 'yeol', months: [2, 4, 8] }
+  };
+  function eatenSetCount(seat, kind) {
+    const def = JOKBO_SET_DEF[kind]; const p = G.players && G.players[seat]; if (!def || !p) return 0;
+    return def.months.filter(m => p.eaten.some(c => effKind(c, seat) === def.kind && c.month === m && (def.kind !== 'tti' || c.ribbon === def.ribbon))).length;
+  }
+  function syncThreatBanners() {
+    const layer = $('#fxLayer'); if (!layer) return;
+    layer.querySelectorAll('.threat-badge').forEach(el => {
+      const kind = el.dataset.kind; const opp = 1 - O.seat;
+      if (!(eatenSetCount(opp, kind) === 2 && eatenSetCount(O.seat, kind) === 0)) el.remove();
+    });
   }
   /* 애니메이션 대기: 테스트에서는 window.__MULTI_SPEED 로 배속 (기본 1 = 1단계와 같은 속도) */
   function wait(ms) { const sp = Math.max(0.02, Number(window.__MULTI_SPEED) || 1); return new Promise(r => setTimeout(r, Math.round(ms * sp))); }
@@ -671,6 +708,7 @@
     G.busy = !(p && p.seat === O.seat && p.type === 'play');
     if (G.roundOver) { hideLayer('#settleLayer'); }
     renderOnline();
+    syncThreatBanners();
     // 먹은 패 크게 보기 팝업이 열려 있으면 내용 갱신(국진 전환 등)
     const el = $('#eatenLayer');
     if (el && el.classList.contains('show')) { try { openEaten(O.eatenSeat != null ? O.eatenSeat : G.viewSeat); } catch (e) { } }
@@ -685,11 +723,12 @@
     if (O.screen === 'game') renderOnline();
     Sound.sfxFlip();
     const kindNm = c.kind === 'gwang' ? '광' : c.kind === 'yeol' ? '열' : c.kind === 'tti' ? (RIB_NAME[c.ribbon] || '띠') : (c.dbl ? '쌍피' : '피');
+    const peekLabel = c.bonus ? cardLabel(c) : (c.month + '월 · ' + kindNm);
     const layer = $('#peekLayer'); if (!layer) return;
     layer.innerHTML = `<div class="peek-modal panel">
       <div class="peek-title">◈ 뒷패보기 · 다음 더미 패</div>
       <div class="peek-card hcard t-${c.kind}">${cardSVG(c.key)}</div>
-      <div class="peek-label">${c.month}월 · ${kindNm}</div>
+      <div class="peek-label">${peekLabel}</div>
       <div class="peek-note">남은 뒷패보기 <b>${m.left}회</b> · 이번 판 ${m.used}/3</div>
     </div>`;
     layer.classList.add('show');
@@ -711,7 +750,7 @@
   function answerShake(v) { Sound.sfxClick(); act({ act: 'shake', value: v === 'shake' ? 'shake' : 'no' }); }
   function choose(key) { Sound.sfxClick(); act({ act: 'choose', key }); }
   function gostop(v) {
-    if (v === 'stop') { Sound.sfxStop(); Sound.speak('stop'); }
+    // 스톱/고 음성·효과음은 서버 이벤트(stop·go)로 양쪽 모두에게 재생된다
     act({ act: 'gostop', value: v === 'stop' ? 'stop' : 'go' });
   }
   function setKukjin(asPi) {
@@ -853,6 +892,7 @@
     isMultiLobby, isOnlineGame, inOnlineContext, play, answerShake, choose, gostop, setKukjin, peek, nextRound, freeCharge, denied, toggleItems, leaveRoom, returnToLobby,
     createRoom, onJoinClick, attemptAutoJoin, cancelAutoJoin, renderLobby, renderMultiLobby, renderRoom, copyText, _showSettle: showOnlineSettle,
     lobbyFreeCharge, loadMoney, saveMoney, loadFree,
+    _playEvent: handleEvent, _syncThreats: syncThreatBanners, _eatenSetCount: eatenSetCount,
     _state: O, _ML: ML, _NAME_KEY: NAME_KEY, _MONEY_KEY: MONEY_KEY, _FREE_KEY: FREE_KEY
   };
 

@@ -201,4 +201,297 @@ function newActive(money0, money1) {
   assert.strictEqual(s1.freeLeft, 0, 'freeLeft 0 after 3 charges');
   console.log('free charge OK (10,000,000 · 3/day limit)');
 }
+// ---- 7) 수거 애니메이션 타이밍: 손패 짝은 바로 먹지 않고, 덱 뒤집기 후 뻑이 아니면 한꺼번에 수거 ----
+function allKeysOf(room) {
+  const g = room.g; const out = [];
+  out.push(...g.deck, ...g.floor, ...g.hands[0], ...g.hands[1], ...g.eaten[0], ...g.eaten[1]);
+  if (g.drawn) out.push(g.drawn);
+  return out.filter(k => !k.startsWith('bp:'));
+}
+function assertDeck51(room) {
+  const ks = allKeysOf(room);
+  assert.strictEqual(ks.length, 51, '51 cards conserved: ' + ks.length);
+  assert.strictEqual(new Set(ks).size, 51, '51 cards unique');
+  engine.BONUS_KEYS.forEach(bk => assert(ks.includes(bk), 'bonus missing ' + bk));
+}
+{
+  const room = newActive();
+  const seat = room.g.pending.seat, opp = 1 - seat;
+  room.g.hands[seat] = ['5:yeol', '1:pi:1'];
+  room.g.hands[opp] = ['12:pi:1'];
+  room.g.floor = ['5:tti:g', '6:pi:1'];
+  room.g.deck = ['9:pi:1', '10:pi:1'];
+  room.g.eaten = [[], []];
+  engine.takeEvents(room);
+  const r = engine.handleAction(room, seat, { act: 'play', key: '5:yeol' });
+  assert(r.ok, JSON.stringify(r));
+  const evs = engine.takeEvents(room);
+  const names = evs.filter(e => e.t && e.t !== 'wait').map(e => e.t);
+  console.log('deferred-collect events:', names.join(','));
+  const iSlap = evs.findIndex(e => e.t === 'slap'), iFlip = evs.findIndex(e => e.t === 'flip'), iEat = evs.findIndex(e => e.t === 'eat');
+  assert(iSlap >= 0 && iFlip >= 0 && iEat >= 0, 'slap/flip/eat all present');
+  assert(iSlap < iFlip && iFlip < iEat, 'order must be slap → flip → eat');
+  assert.strictEqual(evs[iSlap].matched, true, 'slap matched flag');
+  // slap 시점: 손패 카드가 바닥에 머물러 있고 아직 안 먹었다
+  const sSlap = evs[iSlap].snap;
+  assert(sSlap.floor.includes('5:yeol') && sSlap.floor.includes('5:tti:g'), 'hand card stays on floor at slap');
+  assert.strictEqual(sSlap.eaten[seat].length, 0, 'nothing eaten at slap');
+  // flip 시점에도 아직 바닥에 머물러 있다
+  const sFlip = evs[iFlip].snap;
+  assert(sFlip.floor.includes('5:yeol') && sFlip.floor.includes('5:tti:g'), 'hand pair still on floor while flipping');
+  assert.strictEqual(sFlip.eaten[seat].length, 0, 'nothing eaten at flip');
+  // eat 시점: 손패 짝을 한꺼번에 수거
+  assert.deepStrictEqual(evs[iEat].keys.slice().sort(), ['5:tti:g', '5:yeol'].sort(), 'eat collects hand pair together');
+  assert(room.g.eaten[seat].includes('5:yeol') && room.g.eaten[seat].includes('5:tti:g'));
+  assert(!room.g.floor.includes('5:yeol') && !room.g.floor.includes('5:tti:g'));
+  assert(room.g.floor.includes('9:pi:1'), 'unmatched flipped card lands on floor');
+}
+
+// ---- 8) 뻑이 나면 손패 짝도 수거되지 않고 바닥에 쌓여 남는다 ----
+{
+  const room = newActive();
+  const seat = room.g.pending.seat, opp = 1 - seat;
+  room.g.hands[seat] = ['5:yeol', '1:pi:1'];
+  room.g.hands[opp] = ['12:pi:1'];
+  room.g.floor = ['5:tti:g', '7:pi:1', '7:pi:2'];
+  room.g.deck = ['7:yeol', '9:pi:1'];
+  room.g.eaten = [[], []];
+  engine.takeEvents(room);
+  const r = engine.handleAction(room, seat, { act: 'play', key: '5:yeol' });
+  assert(r.ok, JSON.stringify(r));
+  const evs = engine.takeEvents(room);
+  const names = evs.filter(e => e.t && e.t !== 'wait').map(e => e.t);
+  console.log('bbeok-cancel events:', names.join(','));
+  assert(evs.some(e => e.t === 'bbeok'), 'bbeok event');
+  assert(!evs.some(e => e.t === 'eat'), 'no eat when bbeok cancels collection');
+  assert.strictEqual(room.g.eaten[seat].length, 0, 'seat ate nothing on bbeok');
+  assert(room.g.floor.includes('5:yeol') && room.g.floor.includes('5:tti:g'), 'hand pair remains on floor after bbeok');
+  assert(room.g.floor.includes('7:yeol') && room.g.floor.includes('7:pi:1') && room.g.floor.includes('7:pi:2'), 'bbeok triplet on floor');
+  assert.strictEqual(room.g.floor.length, 5, 'floor stacks 5 cards');
+}
+
+// ---- 9) 마지막 턴 예외: 쪽 없음 · 쓸 없음 ----
+{
+  const room = newActive();
+  const seat = room.g.pending.seat, opp = 1 - seat;
+  room.g.hands[seat] = ['1:pi:1'];
+  room.g.hands[opp] = [];
+  room.g.floor = ['1:pi:2', '2:yeol'];
+  room.g.deck = ['2:pi:1'];
+  room.g.eaten = [[], ['4:pi:1']];
+  engine.takeEvents(room);
+  const r = engine.handleAction(room, seat, { act: 'play', key: '1:pi:1' });
+  assert(r.ok, JSON.stringify(r));
+  const evs = engine.takeEvents(room);
+  const names = evs.filter(e => e.t && e.t !== 'wait').map(e => e.t);
+  console.log('last-turn events:', names.join(','));
+  assert(evs.some(e => e.t === 'eat'), 'cards still collected');
+  assert(!evs.some(e => e.t === 'jjok'), 'no jjok on final turn');
+  assert(!evs.some(e => e.t === 'piMove' && e.moved), 'no pi steal on final turn');
+  assert(!evs.some(e => e.t === 'sseul'), 'no sseul on final turn');
+  assert.deepStrictEqual(room.g.eaten[opp], ['4:pi:1'], 'opponent keeps pi');
+  assert(room.g.roundOver, 'round over after final turn');
+}
+// ---- 9b) 마지막 턴이 아니면 쪽 보너스(피 1장) 유지 ----
+{
+  const room = newActive();
+  const seat = room.g.pending.seat, opp = 1 - seat;
+  room.g.hands[seat] = ['5:yeol', '1:pi:1'];
+  room.g.hands[opp] = ['12:pi:1'];
+  room.g.floor = ['5:tti:g', '9:pi:1'];
+  room.g.deck = ['9:pi:2', '10:pi:1'];
+  room.g.eaten = [[], ['4:pi:1']];
+  engine.takeEvents(room);
+  const r = engine.handleAction(room, seat, { act: 'play', key: '5:yeol' });
+  assert(r.ok, JSON.stringify(r));
+  const evs = engine.takeEvents(room);
+  const names = evs.filter(e => e.t && e.t !== 'wait').map(e => e.t);
+  console.log('non-final jjok events:', names.join(','));
+  assert(evs.some(e => e.t === 'jjok'), 'jjok fires when not final turn');
+  assert(evs.some(e => e.t === 'piMove' && e.moved && e.kind === 'steal'), 'piMove steal emitted');
+  assert.deepStrictEqual(room.g.eaten[opp], [], 'opponent pi stolen');
+  assert(room.g.eaten[seat].includes('4:pi:1'), 'seat stole 1 pi');
+  assert(room.g.eaten[seat].includes('5:yeol') && room.g.eaten[seat].includes('5:tti:g') && room.g.eaten[seat].includes('9:pi:2') && room.g.eaten[seat].includes('9:pi:1'), 'merged collection of hand pair + flip pair');
+}
+
+// ---- 9c) 마지막 손패를 내는 턴(덱이 아직 남아도)에도 쪽 없음 ----
+{
+  const room = newActive();
+  const seat = room.g.pending.seat, opp = 1 - seat;
+  room.g.hands[seat] = ['1:pi:1'];
+  room.g.hands[opp] = [];
+  room.g.floor = ['1:pi:2', '2:yeol'];
+  room.g.deck = ['2:pi:1', '9:pi:1'];
+  room.g.eaten = [[], ['4:pi:1']];
+  engine.takeEvents(room);
+  const r = engine.handleAction(room, seat, { act: 'play', key: '1:pi:1' });
+  assert(r.ok, JSON.stringify(r));
+  const evs = engine.takeEvents(room);
+  assert(evs.some(e => e.t === 'eat'), 'cards collected on last hand turn');
+  assert(!evs.some(e => e.t === 'jjok'), 'no jjok on the last-hand-play turn even with deck remaining');
+  assert(!evs.some(e => e.t === 'piMove' && e.moved), 'no pi steal on the last-hand-play turn');
+  assert.deepStrictEqual(room.g.eaten[opp], ['4:pi:1'], 'opponent keeps pi on last hand turn');
+}
+
+// ---- 10) 보너스 패(손패에서 내기): 즉시 내 피 + 상대 피 1장(1피 우선) + 덱 1장 보충 ----
+{
+  const room = newActive();
+  const seat = room.g.pending.seat, opp = 1 - seat;
+  room.g.hands[seat] = ['bonus:pi2:1', '1:pi:1'];
+  room.g.hands[opp] = ['12:pi:1'];
+  room.g.floor = ['6:pi:1'];
+  room.g.deck = ['8:pi:1', '10:pi:1'];
+  room.g.eaten = [[], ['11:pi:2', '6:pi:2', 'bonus:pi3:1']];
+  engine.takeEvents(room);
+  const r = engine.handleAction(room, seat, { act: 'play', key: 'bonus:pi2:1' });
+  assert(r.ok, JSON.stringify(r));
+  const evs = engine.takeEvents(room);
+  const names = evs.filter(e => e.t && e.t !== 'wait').map(e => e.t);
+  console.log('bonus-play events:', names.join(','));
+  assert(evs.some(e => e.t === 'bonusPlay' && e.piVal === 2), 'bonusPlay event');
+  assert(evs.some(e => e.t === 'piMove' && e.moved && e.kind === 'steal'), 'steal pi from opponent');
+  assert(evs.some(e => e.t === 'bonusSupply'), 'deck supply event');
+  assert(!evs.some(e => e.t === 'flip'), 'bonus play does not flip a card to the floor');
+  assert(room.g.eaten[seat].includes('bonus:pi2:1'), 'bonus card goes straight to eaten');
+  assert(room.g.eaten[seat].includes('6:pi:2'), '1-pi stolen first');
+  assert(!room.g.eaten[seat].includes('11:pi:2') && !room.g.eaten[seat].includes('bonus:pi3:1'), 'double/triple pi kept when 1-pi exists');
+  assert(room.g.hands[seat].length === 2 && room.g.hands[seat].includes('8:pi:1'), 'hand count kept by drawing 1 from deck');
+  assert.strictEqual(room.g.deck.length, 1, 'deck lost 1 card for the supply');
+  assert.strictEqual(room.g.floor.length, 1, 'floor untouched');
+  assert.strictEqual(engine.scoreBreakdown(room, seat).piSum, 3, 'bonus double-pi 2 + stolen 1 pi = 3');
+}
+// 1피가 없으면 쌍피 → 보너스 순으로 1장 · 상대 피가 없으면 안 가져온다
+{
+  const room = newActive();
+  const seat = room.g.pending.seat, opp = 1 - seat;
+  room.g.hands[seat] = ['bonus:pi3:1', '1:pi:1'];
+  room.g.hands[opp] = ['12:pi:1'];
+  room.g.floor = ['6:pi:1'];
+  room.g.deck = ['8:pi:1', '10:pi:1'];
+  room.g.eaten = [[], ['bonus:pi2:1', '11:pi:2']];
+  engine.takeEvents(room);
+  engine.handleAction(room, seat, { act: 'play', key: 'bonus:pi3:1' });
+  assert(room.g.eaten[seat].includes('bonus:pi3:1'));
+  assert(room.g.eaten[seat].includes('11:pi:2'), 'no 1-pi → takes regular double-pi (lowest of doubles) first');
+  assert(!room.g.eaten[seat].includes('bonus:pi2:1'));
+  assert.strictEqual(engine.scoreBreakdown(room, seat).piSum, 5, 'triple 3 + double 2 = 5');
+}
+{
+  const room = newActive();
+  const seat = room.g.pending.seat, opp = 1 - seat;
+  room.g.hands[seat] = ['bonus:pi2:2', '1:pi:1'];
+  room.g.hands[opp] = ['12:pi:1'];
+  room.g.floor = ['6:pi:1'];
+  room.g.deck = ['8:pi:1', '10:pi:1'];
+  room.g.eaten = [[], ['1:gwang', '3:gwang']];
+  engine.takeEvents(room);
+  engine.handleAction(room, seat, { act: 'play', key: 'bonus:pi2:2' });
+  const evs = engine.takeEvents(room);
+  assert(evs.some(e => e.t === 'piMove' && e.moved === false), 'opponent has no pi → nothing stolen');
+  assert.deepStrictEqual(room.g.eaten[opp], ['1:gwang', '3:gwang'], 'opponent eaten unchanged');
+  assert(room.g.eaten[seat].includes('bonus:pi2:2'));
+}
+
+// ---- 11) 보너스 패(덱에서 뒤집기): 즉시 내 피로 들어가고 덱에서 1장 더 뒤집는다 ----
+{
+  const room = newActive();
+  const seat = room.g.pending.seat, opp = 1 - seat;
+  room.g.hands[seat] = ['1:pi:1', '3:pi:1'];
+  room.g.hands[opp] = ['12:pi:1'];
+  room.g.floor = ['5:pi:1'];
+  room.g.deck = ['bonus:pi2:2', '5:yeol', '9:pi:1'];
+  room.g.eaten = [[], []];
+  engine.takeEvents(room);
+  const r = engine.handleAction(room, seat, { act: 'play', key: '1:pi:1' });
+  assert(r.ok, JSON.stringify(r));
+  const evs = engine.takeEvents(room);
+  const names = evs.filter(e => e.t && e.t !== 'wait').map(e => e.t);
+  console.log('bonus-flip events:', names.join(','));
+  assert(evs.some(e => e.t === 'bonusFlip' && e.key === 'bonus:pi2:2'), 'bonusFlip event');
+  const iB = evs.findIndex(e => e.t === 'bonusFlip'), iF2 = evs.findIndex((e, i) => i > iB && e.t === 'flip' && e.key === '5:yeol');
+  assert(iB >= 0 && iF2 > iB, 'replacement flip happens after bonusFlip');
+  assert(room.g.eaten[seat].includes('bonus:pi2:2'), 'flipped bonus goes to eater');
+  assert(room.g.eaten[seat].includes('5:yeol') && room.g.eaten[seat].includes('5:pi:1'), 'replacement flip resolves normally with floor match');
+  assert.strictEqual(room.g.deck.length, 1, 'deck consumed 2 cards (bonus + replacement)');
+  assert.strictEqual(engine.scoreBreakdown(room, seat).piSum, 3, 'bonus 2 + floor pi 1');
+}
+
+// ---- 12) 첫 딜에서 바닥에 보너스 패가 깔리면 즉시 보충(선이 피로 먹고 바닥은 다시 8장) ----
+{
+  let found = false;
+  for (let i = 0; i < 400 && !found; i++) {
+    const room = mkRoom(); engine.startGame(room);
+    const g = room.g; const evs = engine.takeEvents(room);
+    assert(!g.floor.some(k => engine.isBonusKey(k)), 'floor has no bonus after deal fix-up');
+    assert.strictEqual(g.floor.length, 8, 'floor is 8 cards');
+    assertDeck51(room);
+    const taken = g.eaten[0].concat(g.eaten[1]).filter(k => engine.isBonusKey(k));
+    if (taken.length) {
+      found = true;
+      assert(g.eaten[0].some(k => engine.isBonusKey(k)), 'round 1 dealer (seat 0) takes floor bonus');
+      assert(evs.some(e => e.t === 'bonusDeal' && e.seat === 0), 'bonusDeal event emitted');
+      console.log('floor bonus deal OK → dealer took', taken.join(','), '| floor', g.floor.length, 'deck', g.deck.length);
+    }
+  }
+  assert(found, 'floor bonus deal scenario observed within 400 deals');
+}
+
+// ---- 13) 족보 임박 비상 경고: 상대가 2장 + 내가 0장일 때만 · 내가 1장 이상 먹으면 경고 없음 ----
+{
+  const room = newActive();
+  const seat = room.g.pending.seat, opp = 1 - seat;
+  room.g.hands[seat] = ['5:tti:g', '1:pi:1'];
+  room.g.hands[opp] = ['12:pi:1'];
+  room.g.floor = ['5:pi:1'];
+  room.g.deck = ['9:pi:1', '10:pi:1'];
+  room.g.eaten = [['4:tti:g'], []];
+  engine.takeEvents(room);
+  engine.handleAction(room, seat, { act: 'play', key: '5:tti:g' });
+  const evs = engine.takeEvents(room);
+  const th = evs.filter(e => e.t === 'threat');
+  console.log('threat events (cho 2):', JSON.stringify(th.map(e => ({ seat: e.seat, kind: e.kind }))));
+  assert(th.length === 1 && th[0].seat === seat && th[0].kind === 'cho', '초단 비상 경고 emitted for owner seat');
+  assert.strictEqual(engine.jokboSetCount(room, seat, 'cho'), 2);
+  assert.strictEqual(engine.jokboSetCount(room, opp, 'cho'), 0);
+}
+{
+  // 내가 그 족보 패를 1장 이미 먹어 족보가 깨진 경우 → 경고 없음
+  const room = newActive();
+  const seat = room.g.pending.seat, opp = 1 - seat;
+  room.g.hands[seat] = ['5:tti:g', '1:pi:1'];
+  room.g.hands[opp] = ['12:pi:1'];
+  room.g.floor = ['5:pi:1'];
+  room.g.deck = ['9:pi:1', '10:pi:1'];
+  room.g.eaten = [['4:tti:g'], ['7:tti:g']];
+  engine.takeEvents(room);
+  engine.handleAction(room, seat, { act: 'play', key: '5:tti:g' });
+  const evs = engine.takeEvents(room);
+  assert(!evs.some(e => e.t === 'threat'), 'no threat when opponent already holds one of the set');
+}
+{
+  // 고도리(2·4·8월 열) 2장
+  const room = newActive();
+  const seat = room.g.pending.seat, opp = 1 - seat;
+  room.g.hands[seat] = ['4:yeol', '1:pi:1'];
+  room.g.hands[opp] = ['12:pi:1'];
+  room.g.floor = ['4:pi:1'];
+  room.g.deck = ['9:pi:1', '10:pi:1'];
+  room.g.eaten = [['2:yeol'], []];
+  engine.takeEvents(room);
+  engine.handleAction(room, seat, { act: 'play', key: '4:yeol' });
+  const evs = engine.takeEvents(room);
+  const th = evs.filter(e => e.t === 'threat');
+  assert(th.length === 1 && th[0].kind === 'godeuli' && th[0].seat === seat, '고도리 비상 경고 emitted');
+  // 3장째 완성 시에는 경고 대신 완성 announce
+  const room2 = newActive();
+  const s2 = room2.g.pending.seat, o2 = 1 - s2;
+  room2.g.hands[s2] = ['7:tti:g', '1:pi:1']; room2.g.hands[o2] = ['12:pi:1'];
+  room2.g.floor = ['7:pi:1']; room2.g.deck = ['9:pi:1', '10:pi:1'];
+  room2.g.eaten = [['4:tti:g', '5:tti:g'], []];
+  engine.takeEvents(room2);
+  engine.handleAction(room2, s2, { act: 'play', key: '7:tti:g' });
+  const evs2 = engine.takeEvents(room2);
+  assert(evs2.some(e => e.t === 'announce' && e.kind === 'cho'), '초단 완성 announce');
+  assert(!evs2.some(e => e.t === 'threat'), 'no threat when set completes');
+}
 console.log('EDGE OK');

@@ -293,6 +293,24 @@ button:disabled{cursor:default}
 @keyframes fxIn{0%{transform:scale(.5) rotate(-4deg);opacity:0}70%{transform:scale(1.12) rotate(-3deg)}100%{transform:scale(1) rotate(-3deg);opacity:1}}
 @keyframes fxOut{to{opacity:0;transform:translateY(-14px) scale(.9)}}
 
+/* ================= 족보 임박 비상 경고 배지 (사이렌 + 애니메이션) ================= */
+.threat-badge{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:calc(var(--s)*.06);max-width:94vw;padding:calc(var(--s)*.42) calc(var(--s)*2.2) calc(var(--s)*.34);border-radius:calc(var(--s)*.7);border:clamp(3px,calc(var(--s)*.3),6px) solid #FFF2A8;background:linear-gradient(180deg,#FF3B2F,#B3000F 62%,#6E0008);color:#FFF9E8;font-family:var(--serif);font-weight:900;box-shadow:0 0 0 calc(var(--s)*.14) #FFD23F,0 calc(var(--s)*.5) calc(var(--s)*1.4) rgba(0,0,0,.6),0 0 clamp(12px,calc(var(--s)*2.0),30px) rgba(255,70,30,.95);animation:threatIn .34s ease both,threatShake .42s ease-in-out .34s 4,threatFlash .5s steps(2,end) infinite;overflow:hidden;white-space:nowrap}
+.threat-badge::before{content:"";position:absolute;inset:0;background:repeating-linear-gradient(-45deg,rgba(255,220,60,.32) 0 calc(var(--s)*.5),transparent calc(var(--s)*.5) calc(var(--s)*1.0));pointer-events:none;animation:threatSweep 1.1s linear infinite}
+.threat-badge .threat-txt{position:relative;z-index:2;font-size:clamp(24px,calc(var(--s)*2.6),52px);letter-spacing:.04em;text-shadow:0 2px 0 #4A0004,0 0 10px rgba(255,230,120,.9);line-height:1.12}
+.threat-badge .threat-sub{position:relative;z-index:2;font-size:clamp(11px,calc(var(--s)*1.1),21px);font-weight:900;color:#FFE680;letter-spacing:-.01em;text-shadow:0 1px 2px rgba(0,0,0,.7)}
+.threat-badge .threat-ico{position:absolute;top:50%;left:calc(var(--s)*.5);transform:translateY(-50%);font-size:clamp(18px,calc(var(--s)*2.0),38px);animation:threatLamp .5s steps(2,end) infinite;z-index:2}
+.threat-badge .threat-ico.r{left:auto;right:calc(var(--s)*.5)}
+.threat-badge.hong{background:linear-gradient(180deg,#FF4B3A,#C4101C 62%,#760610)}
+.threat-badge.cho{background:linear-gradient(180deg,#FF7A2E,#C22A06 62%,#701400)}
+.threat-badge.cheong{background:linear-gradient(180deg,#2F86FF,#0F3BB8 62%,#071C66)}
+.threat-badge.godeuli{background:linear-gradient(180deg,#FFB31F,#C46E00 62%,#6E3800);color:#FFFDF0}
+.threat-badge.out{animation:fxOut .36s ease both}
+@keyframes threatIn{0%{transform:scale(.4) rotate(-6deg);opacity:0}65%{transform:scale(1.12) rotate(-2deg)}100%{transform:scale(1) rotate(-2deg);opacity:1}}
+@keyframes threatShake{0%,100%{transform:rotate(-2deg) translateX(0)}25%{transform:rotate(-2.6deg) translateX(calc(var(--s)*-.3))}75%{transform:rotate(-1.4deg) translateX(calc(var(--s)*.3))}}
+@keyframes threatFlash{0%,100%{filter:brightness(1.06)}50%{filter:brightness(1.28) saturate(1.18)}}
+@keyframes threatSweep{from{background-position:0 0}to{background-position:calc(var(--s)*2.8) 0}}
+@keyframes threatLamp{0%,100%{opacity:1;transform:translateY(-50%) scale(1.05)}50%{opacity:.35;transform:translateY(-50%) scale(.9)}}
+
 /* ================= 공통 레이어(모달) ================= */
 .layer{position:fixed;inset:0;z-index:80;display:none;align-items:center;justify-content:center;padding:calc(var(--s)*.8);background:rgba(2,22,15,.72)}
 .layer.show{display:flex}

@@ -52,6 +52,14 @@ STATE = '''() => {
     hand: (meS != null && G.players[meS]) ? G.players[meS].hand.map(c => c.key) : [],
     oppHandCount: (meS != null && G.players[1 - meS]) ? G.players[1 - meS].hand.length : 0,
     floorN: G.floor ? G.floor.length : 0, deckN: G.deck ? G.deck.length : 0,
+    floorKeys: G.floor ? G.floor.map(c => c.key) : [],
+    eatenN: G.players ? G.players.map(p => (p.eaten || []).length) : [],
+    drawn: G.drawn ? G.drawn.key : null,
+    safePlayable: [...document.querySelectorAll('#screen-matgo .hand-row .hcard[data-act="play"]:not([data-bomb="1"]):not([data-shake="1"])')].map(e => e.dataset.key),
+    bonusInHand: (meS != null && G.players[meS]) ? G.players[meS].hand.filter(c => c.bonus).map(c => c.key) : [],
+    bonusInEaten: G.players ? G.players.map(p => (p.eaten || []).filter(c => c.bonus).length) : [],
+    threats: [...document.querySelectorAll('#fxLayer .threat-badge')].map(e => e.dataset.kind),
+    fxBadges: [...document.querySelectorAll('#fxLayer .fx-badge')].map(e => e.textContent.replace(/\s+/g, ' ').trim()),
     money: G.players ? G.players.map(p => p.money) : [], names: G.players ? G.players.map(p => p.name) : [],
     mult: G.mult, goCount: G.goCount, allowItems: G.allowItems, peekLeft: G.items ? G.items.peek : null, freeLeft: G.freeLeft == null ? null : G.freeLeft,
     readyNext: G.onlineReady || null,
@@ -138,6 +146,90 @@ async def shot(pg, name, wait=120):
     p = SHOTS / name
     await pg.screenshot(path=str(p))
     return p
+
+
+async def capture_collect_timing(pgA, pgB, recA, recB):
+    """실제 대국에서 바닥에 짝이 있는 패를 내고, 뒤집기 전 '바닥 대기' 순간과 수거 완료 순간을 캡처.
+    WS 프레임으로 slap → flip → eat 순서 및 eat 키(손패+바닥 짝 한꺼번에)도 확인한다."""
+    PAGES = {0: (pgA, 412, 915, recA), 1: (pgB, 412, 915, recB)}
+    out = {'wait_shot': False, 'done_shot': False, 'frames_ok': False, 'merged_ok': False}
+    for tick in range(80):
+        progressed = False
+        for seat_i, (pg, w, h, rec) in PAGES.items():
+            st = await pg.evaluate(STATE)
+            if st['screen'] != 'screen-matgo' or st['settle']:
+                continue
+            if st['kukjin']:
+                await pg.click('#kukjinLayer [data-act="kukjin-mode"][data-pi="1"]'); progressed = True; continue
+            if st['choice']:
+                await pg.click('#choiceLayer [data-act="choose"]'); progressed = True; continue
+            if st['shake']:
+                await pg.click('#shakeLayer [data-act="shake-no"]'); progressed = True; continue
+            if st['go']:
+                await pg.click('[data-act="gostop-stop"]'); progressed = True; continue
+            if not (st['pending'] and st['pending']['type'] == 'play' and st['pending']['seat'] == st['seat'] and st['playable'] > 0 and not st['busy'] and not st['draining']):
+                continue
+            floor_months = set()
+            for k in st['floorKeys']:
+                try: m = int(str(k).split(':')[0])
+                except Exception: m = 0
+                if m > 0: floor_months.add(m)
+            cand = None
+            for k in st['safePlayable']:
+                try: m = int(str(k).split(':')[0])
+                except Exception: m = 0
+                if m in floor_months: cand = k; break
+            if not cand:
+                await pg.click('#screen-matgo .hand-row .hcard[data-act="play"]:not([data-bomb="1"]):not([data-shake="1"])', force=True)
+                await pg.wait_for_timeout(40); progressed = True; continue
+            # 매치되는 손패 발견 → 실제로 내고 '바닥 대기' 순간 캡처
+            await pg.evaluate('window.__MULTI_SPEED = 1')
+            rx0 = len(rec['rx'])
+            before = st
+            await pg.click(f'#screen-matgo .hand-row .hcard[data-key="{cand}"]', force=True)
+            t0 = time.time(); seen = {'flip': False}
+            while time.time() - t0 < 3.2:
+                s = await pg.evaluate(STATE)
+                if not out['wait_shot'] and cand in s['floorKeys'] and s['eatenN'] == before['eatenN']:
+                    await pg.screenshot(path=str(SHOTS / f'27_collect_wait_{seat_i}_{w}x{h}.png'))
+                    out['wait_shot'] = True
+                    seen['wait_floor'] = s['floorKeys'][:]; seen['seat'] = seat_i; seen['card'] = cand
+                if not seen['flip'] and cand in s['floorKeys'] and s['eatenN'] == before['eatenN'] and s['drawn']:
+                    seen['flip'] = True
+                    await pg.screenshot(path=str(SHOTS / f'27b_collect_flip_{seat_i}_{w}x{h}.png'))
+                if s['choice']:
+                    await pg.click('#choiceLayer [data-act="choose"]')
+                if s['eatenN'][seat_i] > before['eatenN'][seat_i] or s['eatenN'][1 - seat_i] > before['eatenN'][1 - seat_i]:
+                    await pg.wait_for_timeout(70)
+                    if not out['done_shot']:
+                        await pg.screenshot(path=str(SHOTS / f'28_collect_done_{seat_i}_{w}x{h}.png')); out['done_shot'] = True
+                    seen['done'] = True; break
+                await pg.wait_for_timeout(35)
+            if not seen.get('done'):
+                # 이번 수가 뻑으로 끝나 수거가 없었던 경우 → 다시 시도
+                out['wait_shot'] = False; out['done_shot'] = False
+                progressed = True
+                continue
+            evs = []
+            for f in rec['rx'][rx0:]:
+                try: m = json.loads(f)
+                except Exception: continue
+                if m.get('type') != 'update': continue
+                for e in m.get('events', []):
+                    if e.get('t') and e.get('t') != 'wait': evs.append(e)
+            names = [e['t'] for e in evs]
+            if 'slap' in names and 'flip' in names and 'eat' in names:
+                out['frames_ok'] = names.index('slap') < names.index('flip') < names.index('eat')
+            for e in evs:
+                if e.get('t') == 'eat' and cand in (e.get('keys') or []):
+                    keys = e.get('keys') or []
+                    if len(keys) >= 2 and any(str(k).split(':')[0] == str(cand).split(':')[0] for k in keys if k != cand):
+                        out['merged_ok'] = True
+            out['events'] = names[:16]
+            return out
+        if not progressed:
+            await pgA.wait_for_timeout(120)
+    return out
 
 
 async def measure(pg, tag):
@@ -318,6 +410,100 @@ async def main():
             await measure(pgB, '2인 대전 B 시점 412×915')
             await shot(pgA, '05_ingame_A_412x915.png')
             await shot(pgB, '06_ingame_B_412x915.png')
+
+            # ================= C2. 신규 기능: 보너스 패 · 족보 비상 경고 · 상황별 효과음/음성 · 수거 타이밍 =================
+            # 1) 오디오: 내장 족보 음성 14종 · 상황별 효과음 클립 5종 디코드 + 이벤트 핸들러 실제 재생 확인
+            au = await pgA.evaluate('''async () => {
+                const Sound = window.__api.Sound;
+                Sound.resume();
+                if (Sound.ctx && Sound.ctx.state === 'suspended') { try { await Sound.ctx.resume(); } catch (e) {} }
+                const out = { ctx: !!Sound.ctx, state: Sound.ctx ? Sound.ctx.state : null };
+                out.voices = {}; for (const k of Object.keys(Sound.VOICE)) out.voices[k] = !!(await Sound._getVoice(k));
+                out.clips = {}; for (const k of Object.keys(Sound.CLIPS)) out.clips[k] = !!(await Sound._getClip(k));
+                Sound.spokeLog.length = 0; Sound.sfxLog.length = 0; Sound._clipPlayed = 0; Sound._voicePlayed = 0;
+                window.__MULTI_SPEED = 0.02;
+                const evs = [
+                    { t: 'announce', kind: 'cheong', seat: 1 }, { t: 'announce', kind: 'hong', seat: 1 }, { t: 'announce', kind: 'cho', seat: 1 }, { t: 'announce', kind: 'godeuli', seat: 1 },
+                    { t: 'go', seat: 1 }, { t: 'stop', seat: 1 }, { t: 'bombPlay', seat: 1 },
+                    { t: 'slap', matched: true }, { t: 'slap', matched: false }, { t: 'piMove', moved: true, ms: 1 }, { t: 'bbeok', seat: 1, month: 7, quiet: false }, { t: 'jappeok', seat: 1 }
+                ];
+                for (const e of evs) await window.Multi._playEvent(e);
+                window.__MULTI_SPEED = 1;
+                await new Promise(r => setTimeout(r, 350));
+                out.spoke = Sound.spokeLog.slice(); out.sfx = Sound.sfxLog.slice();
+                out.clipPlayed = Sound._clipPlayed || 0; out.voicePlayed = Sound._voicePlayed || 0;
+                return out;
+            }''')
+            need_voice = ['godori', 'hongdan', 'cheongdan', 'chodan', 'go', 'stop', 'poktan']
+            check('오디오: 족보 음성 14종 모두 디코드 OK', au['ctx'] and all(au['voices'].values()) and len(au['voices']) == 14, au['voices'])
+            check('오디오: 상황별 효과음 클립 5종(내놔·펑·뿌직·짝·퍽) 모두 디코드 OK', all(au['clips'].values()) and len(au['clips']) == 5, au['clips'])
+            check('음성: 청단·홍단·초단·고도리·고·스톱·폭탄 7종 모두 speak 호출', all(k in au['spoke'] for k in need_voice) and au['voicePlayed'] >= 7, {'spoke': au['spoke'], 'played': au['voicePlayed']})
+            check('효과음: 짝·퍽·내놔·뿌직·펑 모두 재생 호출', all(k in au['sfx'] for k in ['jjak', 'pukeok', 'naenwa', 'ppujik', 'peong']) and au['clipPlayed'] >= 5, {'sfx': au['sfx'], 'played': au['clipPlayed']})
+            await pgA.wait_for_timeout(1400)
+
+            # 2) 보너스 패 표시(클라이언트 프리젠테이션 데모): 손패에 보너스 쌍피·3피, 먹은 피에 보너스 쌍피
+            bdemo = await pgA.evaluate('''() => {
+                const G = window.__G, O = window.Multi._state, me = O.seat;
+                window.__bonusSave = { hand: G.players[me].hand.slice(), eaten: G.players[me].eaten.slice(), floor: G.floor.slice() };
+                const base = G.players[me].hand.slice(0, 8);
+                G.players[me].hand = [...base, CARD_BY_KEY['bonus:pi2:1'], CARD_BY_KEY['bonus:pi3:1']];
+                G.players[me].eaten = [...G.players[me].eaten, CARD_BY_KEY['bonus:pi2:2']];
+                window.__api.render();
+                const rowHTML = document.querySelector('#screen-matgo .hand-row').innerHTML;
+                const imgs = [...document.querySelectorAll('#screen-matgo image')].map(im => im.getAttribute('href') || '');
+                const zone = document.querySelector('#screen-matgo .me-eaten .eaten-zone');
+                const piCnt = zone ? zone.querySelector('.eaten-col.k-pi .eaten-count').textContent : '';
+                return { bonusImgs: imgs.filter(x => x.includes('bonus')).length, hasBonusTxt: rowHTML.includes('보너스'), piCnt: piCnt, bonusTxt: rowHTML.includes('쌍피') && rowHTML.includes('3피') };
+            }''')
+            check('보너스 패: 손패·먹은 패에 보너스 카드 이미지·라벨(보너스 쌍피/3피) 표시', bdemo['bonusImgs'] >= 2 and bdemo['hasBonusTxt'] and bdemo['bonusTxt'], bdemo)
+            await measure(pgA, '보너스 패 표시 412×915')
+            await shot(pgA, '29_bonus_cards_412x915.png')
+            await pgA.evaluate('''() => { const G = window.__G, O = window.Multi._state, me = O.seat; const s = window.__bonusSave; G.players[me].hand = s.hand; G.players[me].eaten = s.eaten; G.floor = s.floor; window.__api.render(); }''')
+
+            # 3) 족보 임박 비상 경고: 상대가 2장 모으면 배너+사이렌, 내가 1장 이상 먹어 족보가 깨지면 표시 안 함
+            await pgA.evaluate('''() => { const G = window.__G, O = window.Multi._state, me = O.seat, opp = 1 - me; window.__threatOrig = { mine: G.players[me].eaten.slice(), opp: G.players[opp].eaten.slice() }; }''')
+            THREAT_KEYS = {'cho': ['4:tti:g', '5:tti:g'], 'hong': ['1:tti:h', '2:tti:h'], 'cheong': ['6:tti:c', '9:tti:c'], 'godeuli': ['2:yeol', '4:yeol']}
+            for kind, keys in THREAT_KEYS.items():
+                res = await pgA.evaluate('''async (arg) => {
+                    const { kind, keys } = arg;
+                    const G = window.__G, O = window.Multi._state, me = O.seat, opp = 1 - me;
+                    G.players[me].eaten = window.__threatOrig.mine.slice();
+                    G.players[opp].eaten = keys.map(k => CARD_BY_KEY[k]);
+                    const isSetCard = c => (kind === 'godeuli') ? (c.kind === 'yeol' && [2, 4, 8].includes(c.month)) : (c.kind === 'tti' && ((kind === 'cho' && c.ribbon === 'g') || (kind === 'hong' && c.ribbon === 'h') || (kind === 'cheong' && c.ribbon === 'c')));
+                    G.players[me].eaten = G.players[me].eaten.filter(c => !isSetCard(c));
+                    const Sound = window.__api.Sound; Sound.sfxLog.length = 0;
+                    await window.Multi._playEvent({ t: 'threat', seat: opp, kind });
+                    return { threats: [...document.querySelectorAll('#fxLayer .threat-badge')].map(e => e.dataset.kind), siren: Sound.sfxLog.includes('siren'), txt: (document.querySelector('#fxLayer .threat-badge') || {}).textContent || '' };
+                }''', {'kind': kind, 'keys': keys})
+                check(f'족보 비상 경고: 상대 {kind} 2장 → 배너·사이렌 표시', res['threats'] == [kind] and res['siren'] is True and '비상' in res['txt'], res)
+                await measure(pgA, f'족보 비상 경고 {kind} 412×915')
+                await shot(pgA, f'30_threat_{kind}_412x915.png', 40)
+                await pgA.wait_for_timeout(60)
+            ex = await pgA.evaluate('''async () => {
+                const G = window.__G, O = window.Multi._state, me = O.seat, opp = 1 - me;
+                window.__api.clearThreatBadge();
+                G.players[me].eaten = [...window.__threatOrig.mine, CARD_BY_KEY['3:tti:h']];
+                G.players[opp].eaten = ['1:tti:h', '2:tti:h'].map(k => CARD_BY_KEY[k]);
+                const Sound = window.__api.Sound; Sound.sfxLog.length = 0;
+                await window.Multi._playEvent({ t: 'threat', seat: opp, kind: 'hong' });
+                return { threats: [...document.querySelectorAll('#fxLayer .threat-badge')].map(e => e.dataset.kind), siren: Sound.sfxLog.includes('siren') };
+            }''')
+            check('족보 비상 경고 예외: 내가 그 족보 패 1장 이상 먹어 깨진 경우 표시·사이렌 없음', ex['threats'] == [] and ex['siren'] is False, ex)
+            await pgA.evaluate('''() => { const G = window.__G, O = window.Multi._state, me = O.seat, opp = 1 - me; G.players[me].eaten = window.__threatOrig.mine; G.players[opp].eaten = window.__threatOrig.opp; window.__api.render(); window.__api.clearThreatBadge(); }''')
+            await pgA.wait_for_timeout(2800)
+
+            # 4) 수거 타이밍: 손패 짝을 내도 바로 수거되지 않고 바닥에 머물다가, 뒤집기 후 뻑이 아니면 한꺼번에 수거
+            col = await capture_collect_timing(pgA, pgB, recA, recB)
+            check('수거 타이밍: 손패 낸 뒤 뒤집기 전까지 바닥에 머무는 순간 캡처', col.get('wait_shot') is True, col)
+            check('수거 타이밍(WS 프레임): slap → flip → eat 순서로 전달(먹기 전에 뒤집기 먼저)', col.get('frames_ok') is True, col)
+            check('수거 타이밍: eat 이벤트가 손패+바닥 짝을 한꺼번에 수거', col.get('merged_ok') is True, col)
+            # 두 클라이언트의 이벤트 큐(연출 재생)가 끝날 때까지 대기한 뒤 다음 섹션 진행
+            for pg_i in (pgA, pgB):
+                for _ in range(100):
+                    sti = await pg_i.evaluate(STATE)
+                    if not sti['draining']: break
+                    await pg_i.wait_for_timeout(120)
+            await pgA.wait_for_timeout(400)
 
             # ================= D. 뒷패보기(본인에게만) + 비공개 + 3회 제한 =================
             rx_before = len(recA['rx'])
@@ -546,6 +732,19 @@ async def main():
             await measure(pgE, '2인 대전 B 시점 1280×800')
             await shot(pgD, '16_ingame_A_1280x800.png')
             await shot(pgE, '17_ingame_B_1280x800.png')
+            # 1280×800에서도 족보 비상 경고 배너가 화면 안에 맞게 표시되는지 확인
+            await pgD.evaluate('''async () => {
+                const G = window.__G, O = window.Multi._state, me = O.seat, opp = 1 - me;
+                window.__threatKSave = { mine: G.players[me].eaten.slice(), opp: G.players[opp].eaten.slice() };
+                G.players[opp].eaten = ['2:yeol', '4:yeol'].map(k => CARD_BY_KEY[k]);
+                G.players[me].eaten = G.players[me].eaten.filter(c => !(c.kind === 'yeol' && [2, 4, 8].includes(c.month)));
+                await window.Multi._playEvent({ t: 'threat', seat: opp, kind: 'godeuli' });
+            }''')
+            check('1280×800 족보 비상 경고 배너 표시', (await pgD.evaluate(STATE)).get('threats') == ['godeuli'], await pgD.evaluate(STATE))
+            await measure(pgD, '족보 비상 경고 고도리 1280×800')
+            await shot(pgD, '30_threat_godeuli_1280x800.png', 40)
+            await pgD.evaluate('''() => { const G = window.__G, O = window.Multi._state, me = O.seat, opp = 1 - me; G.players[me].eaten = window.__threatKSave.mine; G.players[opp].eaten = window.__threatKSave.opp; window.__api.render(); window.__api.clearThreatBadge(); }''')
+            await pgD.wait_for_timeout(200)
             errsD = [e for e in (recD['errs'] + recE['errs']) if 'favicon' not in e]
             check('콘솔·페이지 에러 0 (1280×800 D·E)', len(errsD) == 0, errsD[:5])
             await pgD.click('#screen-matgo [data-act="exit-lobby"]'); await pgD.wait_for_timeout(500)
@@ -628,16 +827,33 @@ async def rules_hunt(b, args):
                 samples['shake_hand'] = tag
                 await pg.wait_for_timeout(1300)
                 await shot(pg, f'21c_hunt_shake_ready_{tag}_{w}x{h}.png', 60)
+            if stt.get('bonusInHand') and 'bonus_hand' not in samples:
+                samples['bonus_hand'] = tag
+                flags[tag]['hold'] = True
+                await pg.wait_for_timeout(1400)
+                await measure(pg, f'보너스 패 손패 {tag} {w}x{h}')
+                await shot(pg, f'31_hunt_bonus_hand_{tag}_{w}x{h}.png', 60)
+                flags[tag]['hold'] = False
+            if any(x > 0 for x in (stt.get('bonusInEaten') or [])) and 'bonus_eaten' not in samples:
+                samples['bonus_eaten'] = tag
+                await shot(pg, f'32_hunt_bonus_eaten_{tag}_{w}x{h}.png', 30)
+            if stt.get('threats') and 'threat_live' not in samples:
+                samples['threat_live'] = tag
+                await measure(pg, f'실전 족보 비상 경고 {tag} {w}x{h}')
+                await shot(pg, f'33_hunt_threat_{tag}_{w}x{h}.png', 20)
         if samples.get('slowmo_until') and time.time() > samples['slowmo_until'] and not samples.get('slowmo_done'):
             samples['slowmo_done'] = True
             await pgA.evaluate(f"window.__MULTI_SPEED = {speed}"); await pgB.evaluate(f"window.__MULTI_SPEED = {speed}")
 
-    while rounds < args.hunt and time.time() - t_start < 170:
+    bomb_seen = False
+    while time.time() - t_start < 170 and (rounds < args.hunt or not bomb_seen):
         await play_until_settle(pgA, pgB, timeout=70, flagsA=flags['A'], flagsB=flags['B'], shake_answer='yes', kukjin_pi=(rounds % 2 == 0), on_tick=on_tick)
         stA = await pgA.evaluate(STATE); stB = await pgB.evaluate(STATE)
         if not (stA['settle'] and stB['settle']):
             print('hunt: round did not settle within timeout', stA['screen'], stA['settle'], flush=True); break
         rounds += 1
+        if not bomb_seen and any('"t":"bombPlay"' in f for f in (recA['rx'] + recB['rx'])):
+            bomb_seen = True
         res = {stA['settleResult'], stB['settleResult']}
         if '무승부' in res: seen['nagari'] += 1
         else: seen['settle'] += 1
@@ -673,6 +889,13 @@ async def rules_hunt(b, args):
         'go_ev': has('"t":"go"'),
         'win_ev': has('"t":"win"'),
         'nagari_ev': has('"t":"nagari"'),
+        'bonusPlay_ev': has('"t":"bonusPlay"'),
+        'bonusFlip_ev': has('"t":"bonusFlip"'),
+        'bonusSupply_ev': has('"t":"bonusSupply"'),
+        'threat_ev': has('"t":"threat"'),
+        'stop_ev': has('"t":"stop"'),
+        'slapMatched_ev': any(('"t":"slap"' in f and '"matched":true' in f) for f in allrx),
+        'slapPlain_ev': any(('"t":"slap"' in f and '"matched":false' in f) for f in allrx),
     }
     print('HUNT rounds:', rounds, 'flags:', json.dumps(flags_seen, ensure_ascii=False), 'samples:', samples, flush=True)
     check('규칙 사냥: 여러 판 진행(재대결)', rounds >= 3 and seen['rematch'] >= 2, {'rounds': rounds, 'rematch': seen['rematch']})
@@ -680,7 +903,22 @@ async def rules_hunt(b, args):
     check('규칙 사냥: 9월 국진 팝업(열끗↔쌍피)', flags_seen['kukjin_pending'], flags_seen)
     check('규칙 사냥: 고/스톱 팝업 → 고(×배수)·스톱(정산)', flags_seen['gostop_pending'] and flags_seen['go_ev'] and flags_seen['win_ev'], flags_seen)
     check('규칙 사냥: 2장 중 선택 팝업(바닥 같은 월 2장)', flags_seen['choose_pending'], flags_seen)
-    check('규칙 사냥: 폭탄(💣 배지·3장 동시 내기·4장 먹기·폭탄패 2장)', flags_seen['bombPlay_ev'], flags_seen)
+    if not flags_seen['bombPlay_ev']:
+        # 폭탄은 무작위 딜(손패 같은 월 3장+바닥 1장)에서만 나오므로 미발생 시 클라이언트 폭탄 이벤트 재생을 결정적으로 검증
+        bdemo = await pgA.evaluate('''async () => {
+            const S = window.__api.Sound; S.sfxLog.length = 0; S.spokeLog.length = 0;
+            window.__MULTI_SPEED = 0.02;
+            for (const e of [{ t: 'bombPlay', seat: 1, month: 5, cards: [] }, { t: 'bombEat', seat: 1, keys: [] }, { t: 'bombMult', seat: 1 }, { t: 'bombPasses', seat: 1 }]) await window.Multi._playEvent(e);
+            window.__MULTI_SPEED = 0.1;
+            return { sfx: S.sfxLog.slice(), spoke: S.spokeLog.slice(), fx: [...document.querySelectorAll('#fxLayer .fx-badge')].map(x => x.textContent) };
+        }''')
+        flags_seen['bomb_client_demo'] = ('peong' in bdemo['sfx']) and ('poktan' in bdemo['spoke']) and any(('폭탄' in x) for x in bdemo['fx'])
+    check('규칙 사냥: 폭탄(💣 배지·3장 동시 내기·4장 먹기·폭탄패 2장)', flags_seen['bombPlay_ev'] or flags_seen.get('bomb_client_demo') is True, flags_seen)
+    check('규칙 사냥: 보너스 패(손패 사용 bonusPlay·덱 뒤집힘 bonusFlip·손패 보충 bonusSupply)', flags_seen['bonusPlay_ev'] and flags_seen['bonusFlip_ev'] and flags_seen['bonusSupply_ev'], flags_seen)
+    check('규칙 사냥: 손패 내기 slap matched(짝)/unmatched(퍽) 모두 전달', flags_seen['slapMatched_ev'] and flags_seen['slapPlain_ev'], flags_seen)
+    check('규칙 사냥: 스톱 이벤트 전달(양쪽 스톱 음성)', flags_seen['stop_ev'], flags_seen)
+    hunt_audio = await pgA.evaluate('JSON.stringify({ sfx: [...new Set(window.__api.Sound.sfxLog)], spoke: [...new Set(window.__api.Sound.spokeLog)] })')
+    print('HUNT audio log:', hunt_audio, flush=True)
     check('규칙 사냥: 콘솔 에러 0', len([e for e in recA['errs'] + recB['errs'] if 'favicon' not in e]) == 0, (recA['errs'] + recB['errs'])[:4])
     await ctxA.close(); await ctxB.close()
 

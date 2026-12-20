@@ -7,6 +7,9 @@ const Sound = {
   buffers: {}, _decoding: {}, spokeLog: [], sfxLog: [],
   VOICE: {"bbeok": "voice/bbeok.mp3", "poktan": "voice/poktan.mp3", "godori": "voice/godori.mp3", "chodan": "voice/chodan.mp3", "hongdan": "voice/hongdan.mp3", "cheongdan": "voice/cheongdan.mp3", "jjok": "voice/jjok.mp3", "ttadak": "voice/ttadak.mp3", "sseul": "voice/sseul.mp3", "go": "voice/go.mp3", "stop": "voice/stop.mp3", "jappeok": "voice/jappeok.mp3", "chongtong": "voice/chongtong.mp3", "heundeulgi": "voice/heundeulgi.mp3"},
   VOICE_TEXT: { bbeok: '뻑', poktan: '폭탄', godori: '고도리', chodan: '초단', hongdan: '홍단', cheongdan: '청단', jjok: '쪽', ttadak: '따닥', sseul: '쓸', go: '고', stop: '스톱', jappeok: '자뻑', chongtong: '총통', heundeulgi: '흔들기' },
+  /* 상황별 효과음 클립 (public/audio/*.mp3 · 외부 CDN 없이 패키지 내장) */
+  CLIPS: { naenwa: 'audio/naenwa.mp3', peong: 'audio/peong.mp3', ppujik: 'audio/ppujik.mp3', jjak: 'audio/jjak.mp3', pukeok: 'audio/pukeok.mp3' },
+  _clips: {}, _clipDecoding: {},
 
   loadSettings() {
     try {
@@ -102,6 +105,126 @@ const Sound = {
   sfxLose() { [392, 330, 262, 196].forEach((f, i) => this._tone('sawtooth', f, f * 0.98, 0.26, 0.14, i * 0.16)); },
   sfxNagari() { [330, 311, 294, 262].forEach((f, i) => this._tone('triangle', f, f, 0.24, 0.18, i * 0.15)); },
   sfxTurn() { this._tone('sine', 880, 880, 0.08, 0.1); },
+
+  /* ---------- 상황별 효과음 (MP3 클립 + WebAudio 합성 보강) ---------- */
+  _getClip(key) {
+    const uri = this.CLIPS[key];
+    if (!uri || !this.ctx) return Promise.resolve(null);
+    if (this._clips[key]) return Promise.resolve(this._clips[key]);
+    if (this._clipDecoding[key]) return this._clipDecoding[key];
+    const p = (async () => {
+      try {
+        const r = await fetch(uri); const ab = await r.arrayBuffer();
+        return await new Promise((res) => {
+          try {
+            const pr = this.ctx.decodeAudioData(ab, (b) => { this._clips[key] = b; res(b); }, () => res(null));
+            if (pr && pr.catch) pr.catch(() => res(null));
+          } catch (e) { res(null); }
+        });
+      } catch (e) { return null; }
+    })();
+    this._clipDecoding[key] = p;
+    return p;
+  },
+  playClip(key, fallback) {
+    this.sfxLog.push(key);
+    if (!this.on) return;
+    this.resume();
+    if (!this.ctx) { if (fallback) fallback(); return; }
+    this._getClip(key).then(buf => {
+      if (!this.on) return;
+      if (buf && this.ctx) {
+        try {
+          this.applyGains();
+          const src = this.ctx.createBufferSource(); src.buffer = buf; src.connect(this.sfxGain); src.start();
+          this._clipPlayed = (this._clipPlayed || 0) + 1;
+        } catch (e) { if (fallback) fallback(); }
+      } else if (fallback) fallback();
+    });
+  },
+  /* 내놔! — 상대에게서 피를 가져올 때 (익살스러운 효과음) */
+  sfxNaenwa() {
+    this.playClip('naenwa', () => {
+      this._tone('triangle', 520, 760, 0.14, 0.26); this._tone('triangle', 760, 1040, 0.18, 0.24, 0.14);
+    });
+  },
+  /* 펑! — 폭탄 낼 때 */
+  sfxPeong() {
+    this.playClip('peong');
+    if (!this.ctx || !this.on) return;
+    this.resume();
+    this._tone('sine', 130, 32, 0.52, 0.62);
+    this._noise(0.38, 0.55, 'lowpass', 520, 0.8);
+    this._tone('square', 76, 38, 0.26, 0.2, 0.02);
+  },
+  /* 뿌직! — 뻑(싸면) */
+  sfxPpujik() {
+    this.playClip('ppujik');
+    if (!this.ctx || !this.on) return;
+    this.resume();
+    // 낮게 떨리는 방귀 소리 합성 (0.26초)
+    const t = this.ctx.currentTime;
+    for (let i = 0; i < 3; i++) {
+      const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(96 - i * 16, t + i * 0.085);
+      o.frequency.exponentialRampToValueAtTime(48 - i * 8, t + i * 0.085 + 0.075);
+      g.gain.setValueAtTime(0.0001, t + i * 0.085);
+      g.gain.linearRampToValueAtTime(0.26 - i * 0.05, t + i * 0.085 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.085 + 0.08);
+      o.connect(g); g.connect(this.sfxGain); o.start(t + i * 0.085); o.stop(t + i * 0.085 + 0.09);
+    }
+    this._noise(0.22, 0.24, 'lowpass', 380, 1.2);
+  },
+  /* 짝! — 바닥에 짝 맞는 패가 있을 때 손패 내기 (경쾌) */
+  sfxJjak() {
+    this.playClip('jjak');
+    if (!this.ctx || !this.on) return;
+    this.resume();
+    this._noise(0.045, 0.5, 'bandpass', 2700, 1.4);
+    this._tone('sine', 440, 150, 0.09, 0.42);
+    this._noise(0.025, 0.3, 'highpass', 4600, 0.8, 0.01);
+  },
+  /* 퍽! — 짝 맞는 패 없이 손패 내기 (둔탁) */
+  sfxPukeok() {
+    this.playClip('pukeok');
+    if (!this.ctx || !this.on) return;
+    this.resume();
+    this._noise(0.1, 0.45, 'lowpass', 300, 0.9);
+    this._tone('sine', 128, 46, 0.17, 0.5);
+    this._tone('triangle', 90, 50, 0.1, 0.22, 0.01);
+  },
+  /* 사이렌 — 족보 임박 비상 경고 (두 번 울림) */
+  sfxSiren() {
+    this.sfxLog.push('siren');
+    if (!this.ctx || !this.on) return;
+    this.resume();
+    try {
+      const t0 = this.ctx.currentTime;
+      for (let i = 0; i < 2; i++) {
+        const t = t0 + i * 0.95;
+        const o = this.ctx.createOscillator(), g = this.ctx.createGain(), fl = this.ctx.createBiquadFilter();
+        o.type = 'sawtooth';
+        o.frequency.setValueAtTime(640, t);
+        o.frequency.linearRampToValueAtTime(1280, t + 0.32);
+        o.frequency.linearRampToValueAtTime(640, t + 0.64);
+        o.frequency.linearRampToValueAtTime(1280, t + 0.9);
+        fl.type = 'bandpass'; fl.frequency.value = 1000; fl.Q.value = 0.9;
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(0.28, t + 0.04);
+        g.gain.setValueAtTime(0.28, t + 0.8);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.94);
+        o.connect(fl); fl.connect(g); g.connect(this.sfxGain);
+        o.start(t); o.stop(t + 0.96);
+        const o2 = this.ctx.createOscillator(), g2 = this.ctx.createGain();
+        o2.type = 'square';
+        o2.frequency.setValueAtTime(320, t); o2.frequency.linearRampToValueAtTime(640, t + 0.32); o2.frequency.linearRampToValueAtTime(320, t + 0.64); o2.frequency.linearRampToValueAtTime(640, t + 0.9);
+        g2.gain.setValueAtTime(0.0001, t); g2.gain.linearRampToValueAtTime(0.085, t + 0.04); g2.gain.setValueAtTime(0.085, t + 0.8); g2.gain.exponentialRampToValueAtTime(0.0001, t + 0.94);
+        o2.connect(g2); g2.connect(this.sfxGain); o2.start(t); o2.stop(t + 0.96);
+      }
+      this._sirenAt = Date.now();
+    } catch (e) { }
+  },
 
   /* ---------- 내장 한국어 음성 ---------- */
   _b64ToBuf(b64) {

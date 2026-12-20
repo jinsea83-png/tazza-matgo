@@ -1,12 +1,12 @@
 /* ============================================================
-   타짜의 한판 — 실제 한국 전통 화투패 48장 앞면 이미지 (v3)
-   - 화투패 그림 출처: Wikimedia Commons, Category:PNG Hwatu
+   타짜의 한판 — 화투패 앞면 이미지 48장 + 보너스 패 3장 (총 51장 · v4)
+   - 기존 48장: Wikimedia Commons, Category:PNG Hwatu
      Marcus Richert가 Louie Mantia, Jr.의 Hanafuda 그래픽을 바탕으로 제작 · Spenĉjo 추출·정리
-   - 라이선스: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/deed.ko)
-   - 변경: Commons 원본 PNG(2150×3505)를 카드당 176×287 WebP로 축소(quality 84)해
-     카드 ID(1:gwang, 1:tti:h, 1:pi:1 … 12:pi:1)와 1:1로 public/cards/*.webp 파일로 제공(외부 CDN 0)
-   - 카드 프레임(상단 N월·★광/열/띠/피 밴드·배지, 하단 캡션, 붉은 래커+금 테두리)·
-     화투패 뒷면(backSVG)은 자체 제작 · 캐릭터/아바타 없음(2인 전용 초간단판)
+     라이선스: CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/deed.ko)
+     Commons 원본 PNG(2150×3505)를 카드당 176×287 WebP로 축소해 카드 ID와 1:1로 public/cards/*.webp 제공
+   - 보너스 패 3장(보너스 쌍피 2장 · 보너스 3피 1장): 자체 제작 일러스트 + '보너스 쌍피'/'보너스 3피' 표기
+     public/cards/bonus-pi2-1.webp · bonus-pi2-2.webp · bonus-pi3-1.webp (352×574 WebP)
+   - 카드 프레임(상단 월/종류 배지·하단 캡션, 붉은 래커+금 테두리)·화투패 뒷면(backSVG)은 자체 제작 · 캐릭터/아바타 없음(2인 전용 초간단판)
    ============================================================ */
 const OL = '#1A120D';
 const HWATU_SRC = {
@@ -58,6 +58,9 @@ const HWATU_SRC = {
   "11:pi:2": "cards/11-pi-2.webp",
   "11:pi:3": "cards/11-pi-3.webp",
   "12:pi:1": "cards/12-pi-1.webp",
+  "bonus:pi2:1": "cards/bonus-pi2-1.webp",
+  "bonus:pi2:2": "cards/bonus-pi2-2.webp",
+  "bonus:pi3:1": "cards/bonus-pi3-1.webp"
 };
 
 /* ============================================================
@@ -74,7 +77,14 @@ const KIND_LABEL = {
   pi:    { label: '피',  band: '#2B2730', gloss: '#5C5568', mText: '#FFEFCB', pillText: '#A81446', edge: '#000000' }
 };
 
-/* 48장 덱 (고유 id = 키) */
+/* 보너스 패 3장 (month 0 · kind 'pi' · bonus = 피 값 / dbl = 쌍피 계열) */
+const BONUS_CARDS = [
+  { key: 'bonus:pi2:1', month: 0, kind: 'pi', piIdx: 6, dbl: true, bonus: 2, piVal: 2 },
+  { key: 'bonus:pi2:2', month: 0, kind: 'pi', piIdx: 7, dbl: true, bonus: 2, piVal: 2 },
+  { key: 'bonus:pi3:1', month: 0, kind: 'pi', piIdx: 8, dbl: true, bonus: 3, piVal: 3 }
+];
+
+/* 덱 51장 (48장 + 보너스 패 3장) */
 const DECK48 = (() => {
   const d = [];
   [1,3,8,11,12].forEach(m => d.push({ key: m + ':gwang', month: m, kind: 'gwang' }));
@@ -84,6 +94,7 @@ const DECK48 = (() => {
     const dbl = (m === 12) || (m === 11 && i === 2);
     d.push({ key: m + ':pi:' + i, month: m, kind: 'pi', piIdx: i, dbl, piVal: dbl ? 2 : 1 });
   }
+  BONUS_CARDS.forEach(c => d.push(Object.assign({}, c)));
   d.forEach((c, i) => c.idx = i);
   return d;
 })();
@@ -132,15 +143,20 @@ function cardSVG(key) {
   const c = CARD_BY_KEY[key];
   if (!c) return '';
   if (c.bombPass) return bombPassSVG(c);
-  const t = KIND_LABEL[c.kind], m = c.month;
+  const isBonus = !!c.bonus;
+  const t = isBonus
+    ? { label: c.bonus === 2 ? '쌍피' : '3피', band: c.bonus === 2 ? '#B0155E' : '#6D28A8', gloss: '#EE7AB4', mText: '#FFF8E6', pillText: '#7A0A3C', edge: '#3E0520' }
+    : KIND_LABEL[c.kind];
+  const m = c.month;
   const id = 'cp' + (++_uid);
   const src = HWATU_SRC[key] || '';
   let sub = MONTH_NAME[m];
-  if (c.kind === 'tti') sub = MONTH_NAME[m] + ' ' + RIB_NAME[c.ribbon];
+  if (isBonus) sub = c.bonus === 2 ? '보너스 쌍피 (2피)' : '보너스 3피 (3피)';
+  else if (c.kind === 'tti') sub = MONTH_NAME[m] + ' ' + RIB_NAME[c.ribbon];
   else if (c.dbl) sub = MONTH_NAME[m] + ' 쌍피';
   else if (c.kind === 'pi') sub = MONTH_NAME[m] + ' 피';
-  const pillW = c.kind === 'gwang' ? 34 : 25;
-  const pillX = 38;
+  const pillW = (c.kind === 'gwang' || isBonus) ? 34 : 25;
+  const pillX = isBonus ? 45 : 38;
   return `<svg viewBox="0 0 120 196" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" aria-hidden="true">
   <defs><clipPath id="${id}a"><rect x="1.6" y="1.6" width="116.8" height="192.8" rx="8.4"/></clipPath></defs>
   <rect x="0.7" y="0.7" width="118.6" height="194.6" rx="9.8" fill="#8E1018" stroke="#F2C655" stroke-width="1.5"/>
@@ -149,12 +165,12 @@ function cardSVG(key) {
     <image x="1.6" y="1.6" width="116.8" height="192.8" preserveAspectRatio="xMidYMid meet" href="${src}" xlink:href="${src}"/>
     <rect x="1.6" y="1.6" width="116.8" height="192.8" fill="none" stroke="#2A0A0C" stroke-width="1.1" opacity=".5"/>
   </g>
-  <rect x="4" y="4" width="32" height="20" rx="10" fill="#12231C" opacity=".9"/>
-  <rect x="4" y="4" width="32" height="20" rx="10" fill="none" stroke="#FFE066" stroke-width=".9" opacity=".95"/>
-  <text x="20" y="18.3" font-size="13.2" font-weight="900" text-anchor="middle" fill="#FFFFFF" font-family="'Noto Sans CJK KR','Noto Sans KR',sans-serif" letter-spacing="-.5">${m}월</text>
+  <rect x="4" y="4" width="${isBonus ? 39 : 32}" height="20" rx="10" fill="${isBonus ? '#3B1500' : '#12231C'}" opacity=".92"/>
+  <rect x="4" y="4" width="${isBonus ? 39 : 32}" height="20" rx="10" fill="none" stroke="#FFE066" stroke-width=".9" opacity=".95"/>
+  <text x="${isBonus ? 23.5 : 20}" y="18.3" font-size="${isBonus ? 10.2 : 13.2}" font-weight="900" text-anchor="middle" fill="#FFFFFF" font-family="'Noto Sans CJK KR','Noto Sans KR',sans-serif" letter-spacing="-.5">${isBonus ? '보너스' : m + '월'}</text>
   <rect x="${pillX}" y="4" width="${pillW}" height="20" rx="10" fill="${t.band}" stroke="#FFF6DC" stroke-width="1"/>
-  <text x="${(pillX + pillW / 2).toFixed(2)}" y="18.2" font-size="${c.kind === 'gwang' ? 11.8 : 12.9}" font-weight="900" text-anchor="middle" fill="${t.mText}" font-family="'Noto Sans CJK KR','Noto Sans KR',sans-serif">${t.label}</text>
-  <text x="60" y="191.4" font-size="7.1" font-weight="800" text-anchor="middle" fill="#FFFDF6" stroke="#1A0C06" stroke-width="1.8" paint-order="stroke" font-family="'Noto Sans CJK KR','Noto Sans KR',sans-serif">${m}월 · ${sub}</text>
+  <text x="${(pillX + pillW / 2).toFixed(2)}" y="18.2" font-size="${(c.kind === 'gwang' || isBonus) ? 11.8 : 12.9}" font-weight="900" text-anchor="middle" fill="${t.mText}" font-family="'Noto Sans CJK KR','Noto Sans KR',sans-serif">${t.label}</text>
+  <text x="60" y="191.4" font-size="${isBonus ? 6.9 : 7.1}" font-weight="800" text-anchor="middle" fill="#FFFDF6" stroke="#1A0C06" stroke-width="1.8" paint-order="stroke" font-family="'Noto Sans CJK KR','Noto Sans KR',sans-serif">${isBonus ? sub : m + '월 · ' + sub}</text>
   </svg>`;
 }
 

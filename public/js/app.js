@@ -56,7 +56,7 @@ function consumeFreeCharge() {
 }
 
 const KIND_RANK = { gwang: 4, yeol: 3, tti: 2, pi: 1, bombpass: 0 };
-function sortCards(arr) { return arr.slice().sort((a, b) => a.month - b.month || KIND_RANK[b.kind] - KIND_RANK[a.kind] || (a.piIdx || 0) - (b.piIdx || 0)); }
+function sortCards(arr) { return arr.slice().sort((a, b) => { const am = a.bonus ? 99 : a.month, bm = b.bonus ? 99 : b.month; return am - bm || KIND_RANK[b.kind] - KIND_RANK[a.kind] || (a.piIdx || 0) - (b.piIdx || 0); }); }
 /* -------- 폭탄 패 (뒤집기 전용 더미 카드) -------- */
 let _bpSeq = 0;
 function makeBombPassCard(seat) {
@@ -68,18 +68,18 @@ function makeBombPassCard(seat) {
 function isBombPass(c) { return !!(c && c.bombPass); }
 function monthEatenCount(month) {
   let n = 0;
-  for (const p of (G.players || [])) for (const c of (p.eaten || [])) if (c.month === month && !c.bombPass) n++;
+  for (const p of (G.players || [])) for (const c of (p.eaten || [])) if (c.month === month && !c.bombPass && !c.bonus) n++;
   return n;
 }
 /* 생존/소모 점: 그 월 4장 중 2장 이상이 양쪽 먹은 패 → 회색, 0~1장(3~4장 생존) → 노란색 */
 function survDotHTML(c) {
-  if (!c || c.bombPass) return '';
+  if (!c || c.bombPass || c.bonus) return '';
   const used = monthEatenCount(c.month) >= 2;
   return `<i class="surv-dot ${used ? 'gray' : 'yellow'}" data-surv="${used ? 'gray' : 'yellow'}" data-month="${c.month}" aria-hidden="true"></i>`;
 }
 function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
 function threshold() { return 7; }
-function cardLabel(c) { const m = c.month; if (c.kind === 'gwang') return m + '월 ★광'; if (c.kind === 'yeol') return m + '월 열'; if (c.kind === 'tti') return m + '월 ' + RIB_NAME[c.ribbon]; return m + '월 ' + (c.dbl ? '쌍피' : '피'); }
+function cardLabel(c) { const m = c.month; if (c.bonus) return c.bonus === 2 ? '보너스 쌍피 (2피)' : '보너스 3피 (3피)'; if (c.kind === 'gwang') return m + '월 ★광'; if (c.kind === 'yeol') return m + '월 열'; if (c.kind === 'tti') return m + '월 ' + RIB_NAME[c.ribbon]; return m + '월 ' + (c.dbl ? '쌍피' : '피'); }
 function others(seat) { return G.players.map((_, i) => i).filter(i => i !== seat); }
 function ev(name, data) { G.log.push(Object.assign({ name, round: G.round, seat: G.turn }, data || {})); }
 function humanSeats() { return G.players.map((p, i) => p.isHuman ? i : -1).filter(i => i >= 0); }
@@ -321,14 +321,14 @@ function bubbleText() {
   return '내 차례! 낼 패를 고르세요';
 }
 function findShakeMonths(seat) {
-  // 손패 같은 월 3장 + 바닥에 그 월 0장 + 아직 그 월 흔들기 미실행
+  // 손패 같은 월 3장 + 바닥에 그 월 0장 + 아직 그 월 흔들기 미실행 (보너스 패·폭탄패 제외)
   const p = G.players[seat]; if (!p) return [];
-  const cnt = {}; p.hand.forEach(c => { if (!c.bombPass) cnt[c.month] = (cnt[c.month] || 0) + 1; });
+  const cnt = {}; p.hand.forEach(c => { if (!c.bombPass && !c.bonus) cnt[c.month] = (cnt[c.month] || 0) + 1; });
   return Object.keys(cnt).map(Number).filter(m => cnt[m] >= 3 && !G.shaken.has(seat + ':' + m) && !G.floor.some(f => f.month === m));
 }
 function findBombMonths(seat) {
   const p = G.players[seat]; if (!p) return [];
-  const cnt = {}; p.hand.forEach(c => { if (!c.bombPass) cnt[c.month] = (cnt[c.month] || 0) + 1; });
+  const cnt = {}; p.hand.forEach(c => { if (!c.bombPass && !c.bonus) cnt[c.month] = (cnt[c.month] || 0) + 1; });
   return Object.keys(cnt).map(Number).filter(m => cnt[m] >= 3 && G.floor.some(f => f.month === m));
 }
 function itemBarHTML(canAct) {
@@ -604,6 +604,28 @@ function fxShout(text, kind = 'gold') {
   while (layer.children.length > 2) layer.removeChild(layer.firstElementChild);
   setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 340); }, 1200);
 }
+/* ---------------- 족보 임박 비상 경고 배지 + 사이렌 이펙트 ---------------- */
+const THREAT_INFO = {
+  cho: { label: '초단 비상', sub: '상대가 초단 2장 · 1장 남았어요!', cls: 'cho' },
+  hong: { label: '홍단 비상', sub: '상대가 홍단 2장 · 1장 남았어요!', cls: 'hong' },
+  cheong: { label: '청단 비상', sub: '상대가 청단 2장 · 1장 남았어요!', cls: 'cheong' },
+  godeuli: { label: '고도리 비상', sub: '상대가 고도리 2장 · 1장 남았어요!', cls: 'godeuli' }
+};
+function fxThreat(kind) {
+  const layer = $('#fxLayer'); if (!layer) return;
+  const info = THREAT_INFO[kind]; if (!info) return;
+  layer.querySelectorAll('.threat-badge').forEach(el => el.remove());
+  const el = document.createElement('div');
+  el.className = 'threat-badge ' + info.cls;
+  el.dataset.kind = kind;
+  el.innerHTML = `<span class="threat-ico">🚨</span><span class="threat-txt">${info.label}</span><span class="threat-ico r">🚨</span><small class="threat-sub">${info.sub}</small>`;
+  layer.appendChild(el);
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 380); }, 2700);
+}
+function clearThreatBadge(kind) {
+  const layer = $('#fxLayer'); if (!layer) return;
+  layer.querySelectorAll('.threat-badge' + (kind ? '[data-kind="' + kind + '"]' : '')).forEach(el => el.remove());
+}
 let _toastT = null;
 function toast(msg) {
   const el = $('#toast'); if (!el) return;
@@ -630,8 +652,12 @@ async function checkAnnounce(seat, before) {
 /* ---------------- 피 뺏기 / 주기 ---------------- */
 function takeOnePi(victim) {
   const e = G.players[victim].eaten;
-  let idx = e.findIndex(c => c.kind === 'pi' && !c.dbl);
-  if (idx < 0) idx = e.findIndex(c => c.kind === 'pi');
+  let idx = e.findIndex(c => c.kind === 'pi' && !c.dbl && !c.bonus);
+  if (idx < 0) {
+    // 1피가 없으면 쌍피·보너스 패 중 피 값이 가장 낮은 1장 (같은 값이면 일반 쌍피 먼저)
+    let bestVal = 99, bestBonus = 2;
+    e.forEach((c, i) => { if (c.kind !== 'pi' || !c.dbl) return; const v = c.piVal || 1, b = c.bonus ? 1 : 0; if (v < bestVal || (v === bestVal && b < bestBonus)) { bestVal = v; bestBonus = b; idx = i; } });
+  }
   if (idx < 0) return null;
   return e.splice(idx, 1)[0];
 }
@@ -793,6 +819,7 @@ async function doTake(seat, cards) {
   G.players[seat].eaten.push(...cards);
   cards.forEach(c => G.just.add(c.key));
   G.lastTaker = seat;
+  if (!G.floor.length) G.lastTakeFinal = !!G.turnIsFinal;
   Sound.sfxEat(); render();
   if (cards.some(isKukjinCard)) {
     if (G.players[seat].isHuman) showKukjinPopup(seat);
@@ -801,64 +828,86 @@ async function doTake(seat, cards) {
   await sleep(170);
   await checkAnnounce(seat, before);
 }
+/* 로컬(비멀티) 흐름용 마지막 턴 판정 (서버 engine.js와 동일 규칙) */
+function localWillBeFinal() {
+  // 양쪽 모두 남은 손패(폭탄패 제외)가 없으면 마지막 턴(마지막 손패 ~ 덱 소진 마지막 수)
+  const anyHand = G.players.some(p => p.hand.some(c => !c.bombPass && !c.bonus));
+  return !anyHand;
+}
 async function resolvePlayedCard(seat, card, ctx = {}) {
   const tk = G.token;
   G.just.add(card.key);
   G.floor.push(card);
-  // 같은 월 패가 있으면 그 슬롯 위에 겹쳐 올린 모습을 잠깐(0.35초) 보여준 뒤 먹기 정산
-  render(); Sound.sfxSlap(); await sleep(350);
+  const m = G.floor.filter(c => c !== card && !c.bonus && c.month === card.month);
+  // 짝 맞는 패가 있으면 경퀘한 '짝', 없으면 둔탁한 '퍽'
+  render(); if (m.length) Sound.sfxJjak(); else Sound.sfxPukeok(); await sleep(350);
   if (tk !== G.token) return false;
-  const m = G.floor.filter(c => c !== card && c.month === card.month);
-  let handTookNormal = false, handMonth = null, handFromDouble = false;
-  if (m.length === 0) { /* 바닥에 깔림 */ }
-  else if (m.length === 1) {
-    await doTake(seat, [card, m[0]]);
-    if (tk !== G.token) return false;
-    handTookNormal = true; handMonth = card.month;
-  } else if (m.length === 2) {
+  // 수거 타이밍: 손패 짝은 바로 먹지 않고 바닥에 둔 채로 대기 → 뒤집기 후 뻑이 아니면 한거번에 수거
+  let pending = null;
+  if (m.length === 1) pending = { cards: [card, m[0]], normal: true, fromDouble: false, month: card.month };
+  else if (m.length === 2) {
     const chosen = await chooseFloor(seat, m, 'hand');
     if (!chosen || tk !== G.token) return false;
-    await doTake(seat, [card, chosen]);
-    if (tk !== G.token) return false;
-    handTookNormal = true; handMonth = card.month; handFromDouble = true;
-  } else {
-    const self = G.beokkBy[card.month] === seat;
-    await doTake(seat, [card, ...m]);
-    if (tk !== G.token) return false;
-    delete G.beokkBy[card.month];
-    if (self) await jappeok(seat); else await beokkEat(seat);
-  }
-  if (tk !== G.token) return false;
-  await flipDeckCard(seat, { handTookNormal, handFromDouble, handMonth });
+    pending = { cards: [card, chosen], normal: true, fromDouble: true, month: card.month };
+  } else if (m.length >= 3) pending = { cards: [card, ...m], normal: false, fromDouble: false, month: card.month };
+  await flipDeckCard(seat, { pending });
   if (tk !== G.token) return false;
   return true;
 }
 async function flipDeckCard(seat, ctx = {}) {
   const tk = G.token;
-  const { handTookNormal = false, handFromDouble = false, handMonth = null } = ctx;
-  if (G.deck.length === 0) return;
-  const flipped = G.deck.shift();
-  G.drawn = flipped; G.just.add(flipped.key); render(); Sound.sfxFlip(); await sleep(330);
-  if (tk !== G.token) return;
-  G.drawn = null;
-  const fm = G.floor.filter(c => c.month === flipped.month);
-  if (fm.length === 0) { G.floor.push(flipped); G.just.add(flipped.key); render(); await sleep(140); return; }
-  // 바닥 같은 월 슬롯 위에 뒤집은 패를 겹쳐 올린 모습을 잠깐(0.36초) 보여준 뒤 정산
+  const pending = ctx.pending || null;
+  let flipped = null;
+  if (G.deck.length === 0) {
+    G.turnIsFinal = localWillBeFinal();
+    if (pending) await doTake(seat, pending.cards);
+    return;
+  }
+  // 뒤집은 패가 보너스 패면 즉시 먹고 덱에서 1장 보충해 다시 뒤집는다
+  while (G.deck.length > 0) {
+    G.turnIsFinal = localWillBeFinal();
+    flipped = G.deck.shift();
+    G.drawn = flipped; G.just.add(flipped.key); render(); Sound.sfxFlip(); await sleep(330);
+    if (tk !== G.token) return;
+    G.drawn = null;
+    if (flipped.bonus) {
+      const b = flipped; flipped = null;
+      G.just.add(b.key); G.players[seat].eaten.push(b); G.lastTaker = seat;
+      fxShout(b.bonus === 2 ? '보너스 쌍피!' : '보너스 3피!', 'gold'); Sound.sfxEat(); render(); await sleep(460);
+      if (tk !== G.token) return;
+      continue;
+    }
+    break;
+  }
+  if (!flipped) { if (pending && tk === G.token) await doTake(seat, pending.cards); return; }
+  const pendKeys = pending ? pending.cards.map(c => c.key) : [];
+  const baseFloor = G.floor.filter(c => !pendKeys.includes(c.key));
+  const fm = baseFloor.filter(c => !c.bonus && c.month === flipped.month);
   G.floor.push(flipped); G.just.add(flipped.key);
+  if (fm.length === 0) {
+    render(); await sleep(140);
+    if (pending && tk === G.token) await doTake(seat, pending.cards);
+    return;
+  }
   render(); Sound.sfxSlap(); await sleep(360);
   if (tk !== G.token) return;
   if (fm.length === 1) {
-    const isTtadak = handTookNormal && handFromDouble && handMonth === flipped.month;
-    await doTake(seat, [flipped, fm[0]]);
+    const isTtadak = !!(pending && pending.normal && pending.fromDouble && pending.month === flipped.month);
+    const keys = [...(pending ? pending.cards : []), flipped, fm[0]];
+    await doTake(seat, keys);
     if (tk !== G.token) return;
     if (isTtadak) await ttadakBonus(seat);
-    else if (handTookNormal) await jjokBonus(seat);
+    else if (pending && pending.normal) await jjokBonus(seat);
   } else if (fm.length === 2) {
+    // 뻑: 대기하던 손패 짝도 수거되지 않고 바닥에 남는다
+    if (pending) pending.cards.forEach(c => G.just.add(c.key));
     G.beokkBy[flipped.month] = seat;
+    render();
     await beokkPenalty(seat, flipped.month);
   } else {
     const self = G.beokkBy[flipped.month] === seat;
-    await doTake(seat, [flipped, ...fm]);
+    const keys = [...(pending ? pending.cards : []), flipped, ...fm];
+    await doTake(seat, keys);
     if (tk !== G.token) return;
     delete G.beokkBy[flipped.month];
     if (self) await jappeok(seat); else await beokkEat(seat);
@@ -882,14 +931,15 @@ async function jappeok(seat) {
   givePiFrom(seat, others(seat)); render(); await sleep(300);
 }
 async function jjokBonus(seat) {
+  if (G.turnIsFinal) { ev('jjok_skip_final'); return; }   // 마지막 턴 예외: 쪽 없음
   ev('jjok');
   fxShout('쪽!', 'blue'); Sound.sfxShout(); Sound.speak('jjok'); await sleep(380);
-  stealPiFor(seat, others(seat)); render(); await sleep(300);
+  stealPiFor(seat, others(seat)); Sound.sfxNaenwa(); render(); await sleep(300);
 }
 async function ttadakBonus(seat) {
   ev('ttadak');
   fxShout('따닥!', 'blue'); Sound.sfxShout(); Sound.speak('ttadak'); await sleep(380);
-  stealPiFor(seat, others(seat)); render(); await sleep(300);
+  stealPiFor(seat, others(seat)); Sound.sfxNaenwa(); render(); await sleep(300);
 }
 async function sseulBonus(seat) {
   ev('sseul');
@@ -965,15 +1015,17 @@ async function doBomb(seat, month) {
   if (three.length < 3 || !fourth) return false;
   // 1) 같은 월 3장을 한꺼번에 바닥에 내고, 바닥의 같은 월 1장과 함께 4장 모두 먹기
   p.hand = p.hand.filter(c => !three.includes(c));
+  G.turnIsFinal = localWillBeFinal();
   G.floor.push(...three); three.forEach(c => G.just.add(c.key));
   render(); Sound.sfxSlap(); await sleep(260);
   if (tk !== G.token) return false;
-  fxShout('💣 폭탄!', 'gold'); Sound.sfxBomb(); Sound.speak('poktan'); await sleep(560);
+  fxShout('💣 폭탄!', 'gold'); Sound.sfxBomb(); Sound.sfxPeong(); Sound.speak('poktan'); await sleep(560);
   if (tk !== G.token) return false;
   const before = jokboFlags(seat);
   G.floor = G.floor.filter(c => !three.includes(c) && c !== fourth);
   p.eaten.push(...three, fourth); three.concat(fourth).forEach(c => G.just.add(c.key));
   G.lastTaker = seat;
+  if (!G.floor.length) G.lastTakeFinal = !!G.turnIsFinal;
   const gotK1 = three.concat(fourth).some(isKukjinCard);
   if (gotK1 && !p.isHuman) autoKukjin(seat);
   render(); Sound.sfxEat();
@@ -1031,6 +1083,20 @@ async function humanPlay(key) {
     if (tk !== G.token) return;
     await flipDeckCard(seat, {});
     if (tk !== G.token) return;
+    await endTurn(seat);
+    return;
+  }
+  if (card.bonus) {
+    // 보너스 패: 바닥에 내지 않고 즉시 내 피로 → 상대 피 1장 가져오기 → 덱에서 1장 보충해 손패 장수 유지
+    p.hand = p.hand.filter(c => c !== card);
+    G.players[seat].eaten.push(card); G.just.add(card.key);
+    fxShout(card.bonus === 2 ? '보너스 쌍피!' : '보너스 3피!', 'gold'); Sound.sfxEat(); render(); await sleep(520);
+    if (tk !== G.token) return;
+    const stolen = stealPiFor(seat, others(seat)); if (stolen) Sound.sfxNaenwa(); render(); await sleep(stolen ? 320 : 160);
+    if (tk !== G.token) return;
+    if (G.deck.length > 0) { p.hand.push(G.deck.shift()); Sound.sfxFlip(); render(); await sleep(360); }
+    if (tk !== G.token) return;
+    G.turnIsFinal = localWillBeFinal();
     await endTurn(seat);
     return;
   }
@@ -1119,7 +1185,7 @@ async function finishByExhaustion() {
   const tk = G.token;
   const P = G.players;
   // 판쓸이: 마지막까지 바닥에 패가 하나도 남지 않았으면 마지막에 바닥을 쓴 사람이 피 1장씩 뺏기
-  if (G.floor.length === 0 && G.lastTaker != null) {
+  if (G.floor.length === 0 && G.lastTaker != null && !G.lastTakeFinal) {   // 마지막 턴 예외: 쓸 없음
     const lastSeat = G.lastTaker;
     await sseulBonus(lastSeat);
     if (tk !== G.token) return;
@@ -1431,11 +1497,12 @@ function usePeek() {
   Sound.sfxFlip();
   render();
   const kindNm = c.kind === 'gwang' ? '광' : c.kind === 'yeol' ? '열' : c.kind === 'tti' ? (RIB_NAME[c.ribbon] || '띠') : (c.dbl ? '쌍피' : '피');
+  const peekLabel = c.bonus ? cardLabel(c) : (c.month + '월 · ' + kindNm);
   const layer = $('#peekLayer');
   layer.innerHTML = `<div class="peek-modal panel">
     <div class="peek-title">◈ 뒷패보기 · 다음 더미 패</div>
     <div class="peek-card hcard t-${c.kind}">${cardSVG(c.key)}</div>
-    <div class="peek-label">${c.month}월 · ${kindNm}</div>
+    <div class="peek-label">${peekLabel}</div>
     <div class="peek-note">남은 뒷패보기 <b>${G.items.peek}회</b> · 이번 판 ${G.roundUsed.peek}/3</div>
   </div>`;
   layer.classList.add('show');
@@ -1468,7 +1535,7 @@ function floorPickScore(seat, card) {
 }
 function comPickFloor(seat, cards) { return cards.slice().sort((a, b) => floorPickScore(seat, b) - floorPickScore(seat, a))[0]; }
 function comChooseCard(seat) {
-  const P = G.players[seat], hand = P.hand;
+  const P = G.players[seat], hand = P.hand.filter(c => !c.bonus && !c.bombPass);
   const byMonth = {}; G.floor.forEach(c => (byMonth[c.month] = byMonth[c.month] || []).push(c));
   let best = null, bestV = -1e9;
   for (const c of hand) {
@@ -1501,6 +1568,20 @@ function comGoStop(seat, sc, thr) {
 }
 async function comTurn(seat) {
   const tk = G.token, P = G.players[seat];
+  // 보너스 패가 있으면 먼저 낸다 (즉시 내 피 + 상대 피 1장 + 덱 1장 보충)
+  const bonusCard = P.hand.find(c => c.bonus);
+  if (bonusCard) {
+    P.hand = P.hand.filter(c => c !== bonusCard);
+    P.eaten.push(bonusCard); G.just.add(bonusCard.key);
+    fxShout(bonusCard.bonus === 2 ? '보너스 쌍피!' : '보너스 3피!', 'gold'); Sound.sfxEat(); render(); await sleep(520);
+    if (tk !== G.token) return;
+    const stolen = stealPiFor(seat, others(seat)); if (stolen) Sound.sfxNaenwa(); render(); await sleep(stolen ? 320 : 160);
+    if (tk !== G.token) return;
+    if (G.deck.length > 0) { P.hand.push(G.deck.shift()); Sound.sfxFlip(); render(); await sleep(360); }
+    if (tk !== G.token) return;
+    G.turnIsFinal = localWillBeFinal();
+    await endTurn(seat); return;
+  }
   const bombs = findBombMonths(seat);
   if (bombs.length) {
     const ok = await doBomb(seat, bombs[0]);
@@ -1609,7 +1690,7 @@ function openHelp() {
             <div class="help-grp"><div class="help-cards">${cards([['1:gwang', '1월'], ['3:gwang', '3월'], ['8:gwang', '8월'], ['11:gwang', '11월'], ['12:gwang', '12월']])}</div><b>광</b><small>1·3·8·11·12월 · 3장 3점 / 비광 포함 2점 / 4장 4점 / 5장 15점</small></div>
             <div class="help-grp"><div class="help-cards">${cards([['2:yeol', '2월'], ['5:yeol', '5월'], ['9:yeol', '9월']])}</div><b>열</b><small>5장부터 1점 · 9월 국화(국진)는 쌍피로 전환 가능</small></div>
             <div class="help-grp"><div class="help-cards">${cards([['1:tti:h', '홍단'], ['6:tti:c', '청단'], ['4:tti:g', '초단']])}</div><b>띠</b><small>5장부터 1점 · 홍단·청단·초단 각 3장 +3점</small></div>
-            <div class="help-grp"><div class="help-cards">${cards([['1:pi:1', '피'], ['11:pi:2', '쌍피'], ['12:pi:1', '쌍피']])}</div><b>피 · 쌍피</b><small>10장부터 1점(1장당 +1) · 11·12월 쌍피는 피 2장으로 계산</small></div>
+            <div class="help-grp"><div class="help-cards">${cards([['1:pi:1', '피'], ['11:pi:2', '쌍피'], ['bonus:pi3:1', '보너스']])}</div><b>피 · 쌍피 · 보너스</b><small>10장부터 1점 · 11·12월 쌍피 2피 · 보너스 패(쌍피 2장·3피 1장) 포함</small></div>
           </div>
         </section>
         <section class="help-sec">
@@ -1633,7 +1714,9 @@ function openHelp() {
             <div class="help-rule"><b>💣 폭탄</b> — 손패 같은 월 3장+바닥 1장이면 그 3장에 <em>💣 폭탄</em> 표시 · 내 턴에 그 월 <em>어느 패든 누르면 자동 발동</em> (4장 먹기 · <em>×2배 · 상대 피 1장</em> 뺏기 · <em>폭탄패 2장</em> 지급 — 내 턴에 눌러 바닥 없이 더미 1장만 뒤집기)</div>
             <div class="help-rule"><b>생존 점</b> — <i class="surv-dot inline yellow"></i>노란 점(미소모) · <i class="surv-dot inline gray"></i>회색 점(2장 이상 먹힘)</div>
             <div class="help-rule"><b>흔들기 · 뻑 · 총통</b> — 흔들기: 바닥에 없는 월 3장을 손에 들면 3장에 <em>흔들기</em> 표시 · 내 턴에 그 패를 누르면 <em>“N월 패 3장을 흔드시겠습니까?”</em> 팝업 → <em>흔들기 ×2배</em>(3장 공개 후 1장 내기) 또는 그냥 1장 내기 · 뻑: 같은 월 3장(내면 피 1장) · 총통 즉시 승리</div>
-            <div class="help-rule"><b>쪽 · 따닥 · 쓸</b> — 각각 <em>피 1장</em> 더 뺏기 · 판 끝까지 바닥에 패가 없으면 쓸</div>
+            <div class="help-rule"><b>쪽 · 따닥 · 쓸</b> — 각각 <em>피 1장</em> 더 뺏기 · <em>마지막 턴</em>에는 쪽·쓸 없음</div>
+            <div class="help-rule"><b>보너스 패</b> — 보너스 쌍피 2장(각 2피)·보너스 3피 1장(3피) · 내면 즉시 내 피 + 상대 <em>피 1장</em>(1피 우선) + 덱 1장 보충 · 뒤집으면 즉시 먹고 한 장 더 뒤집기</div>
+            <div class="help-rule"><b>비상 경고</b> — 상대가 초단·홍단·청단·고도리를 <em>2장</em> 모으면 사이렌 경고 (내가 그 족보 패를 1장 이상 먹었으면 표시 안 함)</div>
             <div class="help-rule"><b>아이템</b> — 되돌리기·뒷패보기 한 판 각 <em>3회</em>까지 · 1회 구매 <em>점당 × 3배</em></div>
           </div>
         </section>
@@ -1782,4 +1865,4 @@ initApp();
 
 /* 테스트/검증용 핸들 (UI에는 노출되지 않음) */
 window.__G = G;
-window.__api = { G, DECK48, ANTE_PRESETS, ITEM_MAX, ROUND_ITEM_MAX, antePoint, askGoStop, flipDeckCard, comGoStop, comChooseCard, comPickFloor, findShakeMonths, findBombMonths, fixTripleFloor, chooseFloor, doTake, beokkPenalty, beokkEat, jappeok, jjokBonus, ttadakBonus, sseulBonus, CARD_BY_KEY, Lobby, startRound, beginTurn, endTurn, resolvePlayedCard, doBomb, declareShake, settleWin, finishByExhaustion, nagari, nextRound, backToLobby, scoreBreakdown, currentScore, applyGo, computeSettlement, settlementStamps, newGameFromLobby, resetMoney, resetGame, useUndo, usePeek, takeUndoSnapshot, render, renderLobby, show, cardSVG, backSVG, threshold, Sound, fxShout, layoutGame, setKukjin, autoKukjin, bestKukjinPi, isKukjinPi, hasKukjin, jokboProgress, kindCounts, freeChargeState, freeChargeRemaining, consumeFreeCharge, todayKey, useFreeCharge, itemPrice, itemAllowed, roundItemLeft, openItemShop, buyItem, openHelp, openEaten, toggleItems, syncFloorSlots, syncHandSlots, floorPrefOrder, humanPlay, humanShake, humanBomb, askShake, revealShake, showKukjinPopup, hideKukjinPopup, makeBombPassCard, isBombPass, monthEatenCount, survDotHTML };
+window.__api = { G, DECK48, BONUS_CARDS, ANTE_PRESETS, ITEM_MAX, ROUND_ITEM_MAX, antePoint, askGoStop, flipDeckCard, comGoStop, comChooseCard, comPickFloor, findShakeMonths, findBombMonths, fixTripleFloor, chooseFloor, doTake, beokkPenalty, beokkEat, jappeok, jjokBonus, ttadakBonus, sseulBonus, CARD_BY_KEY, Lobby, startRound, beginTurn, endTurn, resolvePlayedCard, doBomb, declareShake, settleWin, finishByExhaustion, nagari, nextRound, backToLobby, scoreBreakdown, currentScore, applyGo, computeSettlement, settlementStamps, newGameFromLobby, resetMoney, resetGame, useUndo, usePeek, takeUndoSnapshot, render, renderLobby, show, cardSVG, backSVG, threshold, Sound, fxShout, fxThreat, clearThreatBadge, THREAT_INFO, layoutGame, setKukjin, autoKukjin, bestKukjinPi, isKukjinPi, hasKukjin, jokboProgress, kindCounts, freeChargeState, freeChargeRemaining, consumeFreeCharge, todayKey, useFreeCharge, itemPrice, itemAllowed, roundItemLeft, openItemShop, buyItem, openHelp, openEaten, toggleItems, syncFloorSlots, syncHandSlots, floorPrefOrder, humanPlay, humanShake, humanBomb, askShake, revealShake, showKukjinPopup, hideKukjinPopup, makeBombPassCard, isBombPass, monthEatenCount, survDotHTML, cardLabel, sortCards };

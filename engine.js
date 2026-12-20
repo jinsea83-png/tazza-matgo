@@ -8,9 +8,16 @@
    ============================================================ */
 'use strict';
 
-/* ---------------- 48장 덱 (art.js와 동일 정의) ---------------- */
+/* ---------------- 덱 51장 = 기존 48장 + 보너스 패 3장 (art.js와 동일 정의) ----------------
+   보너스 패: 보너스 쌍피 2장(각 2피) · 보너스 3피 1장(3피) — month 0(어느 달과도 짝 없음), kind 'pi', bonus = 피 값 */
 const RIB_OF = { 1: 'h', 2: 'h', 3: 'h', 4: 'g', 5: 'g', 7: 'g', 6: 'c', 9: 'c', 10: 'c', 12: 'x' };
 const PI_COUNT = { 1: 2, 2: 2, 3: 2, 4: 2, 5: 2, 6: 2, 7: 2, 8: 2, 9: 2, 10: 2, 11: 3, 12: 1 };
+const BONUS_CARDS = [
+  { key: 'bonus:pi2:1', month: 0, kind: 'pi', piIdx: 6, dbl: true, bonus: 2, piVal: 2 },
+  { key: 'bonus:pi2:2', month: 0, kind: 'pi', piIdx: 7, dbl: true, bonus: 2, piVal: 2 },
+  { key: 'bonus:pi3:1', month: 0, kind: 'pi', piIdx: 8, dbl: true, bonus: 3, piVal: 3 }
+];
+const BONUS_KEYS = BONUS_CARDS.map(c => c.key);
 const DECK48 = (() => {
   const d = [];
   [1, 3, 8, 11, 12].forEach(m => d.push({ key: m + ':gwang', month: m, kind: 'gwang' }));
@@ -20,9 +27,11 @@ const DECK48 = (() => {
     const dbl = (m === 12) || (m === 11 && i === 2);
     d.push({ key: m + ':pi:' + i, month: m, kind: 'pi', piIdx: i, dbl, piVal: dbl ? 2 : 1 });
   }
+  BONUS_CARDS.forEach(c => d.push(Object.assign({}, c)));
   d.forEach((c, i) => c.idx = i);
   return d;
 })();
+const DECK51 = DECK48;   // 덱 전체(51장) 별칭
 const CARD_BY_KEY = {};
 DECK48.forEach(c => { CARD_BY_KEY[c.key] = c; });
 
@@ -42,6 +51,8 @@ function antePoint() { return POINT_VALUE; }
 function card(k) { return CARD_BY_KEY[k]; }
 function monthOf(k) { const c = CARD_BY_KEY[k]; return c ? c.month : 0; }
 function isBombPassKey(k) { const c = CARD_BY_KEY[k]; return !!(c && c.bombPass); }
+function isBonusCard(c) { return !!(c && c.bonus); }
+function isBonusKey(k) { const c = CARD_BY_KEY[k]; return !!(c && c.bonus); }
 function isKukjinCard(c) { return !!(c && c.kind === 'yeol' && c.month === 9); }
 function isKukjinKey(k) { return isKukjinCard(CARD_BY_KEY[k]); }
 
@@ -56,7 +67,8 @@ function sortKeys(keys) {
   return keys.slice().sort((a, b) => {
     const A = card(a), B = card(b);
     if (!A || !B) return 0;
-    return A.month - B.month || KIND_RANK[B.kind] - KIND_RANK[A.kind] || (A.piIdx || 0) - (B.piIdx || 0);
+    const am = A.bonus ? 99 : A.month, bm = B.bonus ? 99 : B.month;
+    return am - bm || KIND_RANK[B.kind] - KIND_RANK[A.kind] || (A.piIdx || 0) - (B.piIdx || 0);
   });
 }
 function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
@@ -98,7 +110,7 @@ function scoreBreakdown(room, seat) {
   if (cheong) items.push({ name: '청단', pts: 3, detail: '6·9·10월 띠' });
   if (cho) items.push({ name: '초단', pts: 3, detail: '4·5·7월 띠' });
   const piSum = pis.reduce((a, c) => a + effPiVal(g, c, seat), 0);
-  if (piSum >= 10) items.push({ name: '피', pts: piSum - 9, detail: piSum + '장(쌍피 2장)' });
+  if (piSum >= 10) items.push({ name: '피', pts: piSum - 9, detail: piSum + '피(쌍피·보너스 패 포함)' });
   const raw = items.reduce((a, i) => a + i.pts, 0);
   return { items, raw, gwangCount: gc, yeolCount: yc, ttiCount: tc, piSum, godeuli, hong, cheong, cho };
 }
@@ -113,11 +125,46 @@ function currentScore(room, seat) { return applyGo(scoreBreakdown(room, seat).ra
 function jokboFlags(room, seat) { const b = scoreBreakdown(room, seat); return { godeuli: b.godeuli, hong: b.hong, cheong: b.cheong, cho: b.cho }; }
 function othersOf(seat) { return seat === 0 ? [1] : [0]; }
 
-/* ---------------- 피 이동 ---------------- */
+/* ---------------- 족보 임박(비상) 판정 ----------------
+   초단(4·5·7월 띠)·홍단(1·2·3월 띠)·청단(6·9·10월 띠)·고도리(2·4·8월 열)
+   - 상대가 그 족보 2장을 모았고(1장만 남음), 내가 그 족보 패를 1장도 먹지 않았을 때만 경고 */
+const JOKBO_SETS = {
+  cho: { label: '초단', kind: 'tti', ribbon: 'g', months: [4, 5, 7] },
+  hong: { label: '홍단', kind: 'tti', ribbon: 'h', months: [1, 2, 3] },
+  cheong: { label: '청단', kind: 'tti', ribbon: 'c', months: [6, 9, 10] },
+  godeuli: { label: '고도리', kind: 'yeol', months: [2, 4, 8] }
+};
+function jokboSetCount(room, seat, kind) {
+  const def = JOKBO_SETS[kind]; if (!def) return 0;
+  const g = room.g;
+  const e = g.eaten[seat].map(card).filter(Boolean);
+  return def.months.filter(m => e.some(c => effKind(g, c, seat) === def.kind && c.month === m && (def.kind !== 'tti' || c.ribbon === def.ribbon))).length;
+}
+function jokboSetProgress(room, seat) {
+  const out = {};
+  Object.keys(JOKBO_SETS).forEach(k => { out[k] = jokboSetCount(room, seat, k); });
+  return out;
+}
+
+/* ---------------- 마지막 턴 판정 ----------------
+   양쪽 모두 남은 손패(폭탄패 제외)가 없고 덱이 0~1장(이번 뒤집기로 소진)인 마지막 수.
+   이 턴에는 쪽(피 뺏기)과 쓸(판쓸이) 보너스를 주지 않는다. */
+function willBeFinalTurn(room) {
+  const g = room.g;
+  // 양쪽 모두 남은 손패(폭탄패 제외)가 없으면 마지막 턴(마지막 손패를 내는 턴 ~ 덱이 마지막으로 소진되는 마지막 수)
+  return !g.hands.some(h => h.some(k => !isBombPassKey(k)));
+}
+
+/* ---------------- 피 이동 ----------------
+   표준 처리: 1피를 우선 가져오고, 1피가 없으면 쌍피·보너스 패(2피·3피) 중 피 값이 가장 낮은 1장을 가져온다 */
 function takeOnePi(room, victim) {
   const e = room.g.eaten[victim];
-  let idx = e.findIndex(k => { const c = card(k); return c && c.kind === 'pi' && !c.dbl; });
-  if (idx < 0) idx = e.findIndex(k => { const c = card(k); return c && c.kind === 'pi'; });
+  let idx = e.findIndex(k => { const c = card(k); return c && c.kind === 'pi' && !c.dbl && !c.bonus; });
+  if (idx < 0) {
+    // 1피가 없으면 쌍피·보너스 패 중 피 값이 가장 낮은 1장 (같은 값이면 일반 쌍피를 먼저)
+    let bestVal = 99, bestBonus = 2;
+    e.forEach((k, i) => { const c = card(k); if (!c || c.kind !== 'pi' || !c.dbl) return; const v = c.piVal || 1, b = c.bonus ? 1 : 0; if (v < bestVal || (v === bestVal && b < bestBonus)) { bestVal = v; bestBonus = b; idx = i; } });
+  }
   if (idx < 0) return null;
   return e.splice(idx, 1)[0];
 }
@@ -223,6 +270,7 @@ function newGame(room) {
     shaken: [], beokkBy: {}, lastTaker: null, bombBy: {}, shakeBy: {},
     kukjinPi: [false, false], peekUsed: [0, 0], peekLeft: [ROUND_ITEM_MAX, ROUND_ITEM_MAX],
     settlement: null, nagari: false, readyNext: [false, false],
+    turnIsFinal: false, lastTakeFinal: false, threat: [{}, {}],
     just: [], log: [], events: [], pending: null, pendingSince: 0, _gen: null
   };
 }
@@ -239,7 +287,7 @@ function startGame(room) {
 function fixTripleFloor(g) {
   let guard = 0;
   while (guard++ < 40) {
-    const cnt = {}; g.floor.forEach(k => { const m = monthOf(k); cnt[m] = (cnt[m] || 0) + 1; });
+    const cnt = {}; g.floor.forEach(k => { const m = monthOf(k); if (m > 0) cnt[m] = (cnt[m] || 0) + 1; });
     const bad = Object.keys(cnt).find(m => cnt[m] >= 3);
     if (!bad) break;
     const m = +bad;
@@ -250,6 +298,23 @@ function fixTripleFloor(g) {
   }
 }
 
+/* 첫 딜에서 바닥에 깔린 보너스 패: 즉시 보충(선이 피로 먹고, 빈자리는 덱에서 1장 채움 — 그 패가 다시 보너스면 반복) */
+function settleFloorBonus(g) {
+  const taken = [];
+  let guard = 0;
+  while (guard++ < 30) {
+    const bi = g.floor.findIndex(k => isBonusKey(k));
+    if (bi < 0) break;
+    if (g.deck.length === 0) {   // 안전장치: 채울 패가 없으면 덱 맨 뒤로 보내 바닥엔 두지 않는다
+      g.eaten[g.turn].push(g.floor[bi]); taken.push(g.floor[bi]); g.floor.splice(bi, 1); continue;
+    }
+    const bk = g.floor[bi];
+    g.floor[bi] = g.deck.shift();
+    g.eaten[g.turn].push(bk); taken.push(bk);
+  }
+  return taken;
+}
+
 function* flowStartRound(room) {
   const g = room.g;
   g.roundOver = false; g.turnStart = false; g.drawn = null;
@@ -257,19 +322,26 @@ function* flowStartRound(room) {
   g.floor = []; g.beokkBy = {}; g.lastTaker = null; g.shaken = []; g.bombBy = {}; g.shakeBy = {};
   g.kukjinPi = [false, false]; g.peekUsed = [0, 0]; g.peekLeft = [ROUND_ITEM_MAX, ROUND_ITEM_MAX];
   g.readyNext = [false, false]; g.settlement = null; g.nagari = false; g.just = [];
+  g.turnIsFinal = false; g.lastTakeFinal = false; g.threat = [{}, {}];
   for (let i = 0; i < 2; i++) { g.hands[i] = []; g.eaten[i] = []; g.goCount[i] = 0; g.lastGoScore[i] = null; g.mult[i] = 1; }
-  const deck = shuffle(DECK48.map(c => c.key));
+  const deck = shuffle(DECK48.map(c => c.key));   // 51장(48장 + 보너스 패 3장)
   for (let r = 0; r < 10; r++) for (let p = 0; p < 2; p++) g.hands[p].push(deck.shift());
   for (let i = 0; i < 8; i++) g.floor.push(deck.shift());
   g.deck = deck;
   fixTripleFloor(g);
   g.turn = ((g.round - 1) % 2 + 2) % 2;
+  const bonusDealt = settleFloorBonus(g);   // 바닥에 깔린 보너스 패는 즉시 보충
   ev(room, 'round_start', { round: g.round, turn: g.turn });
   yield EV({ t: 'deal', round: g.round, turn: g.turn });
-  // 총통(손패 같은 월 4장) 즉시 승리
+  if (bonusDealt.length) {
+    ev(room, 'bonus_deal', { seat: g.turn, keys: bonusDealt.slice() });
+    yield EV({ t: 'bonusDeal', seat: g.turn, keys: bonusDealt.slice() });
+    yield SLEEP(520);
+  }
+  // 총통(손패 같은 월 4장) 즉시 승리 — 보너스 패는 월이 없으므로 제외
   let tt = -1;
   for (let i = 0; i < 2; i++) {
-    const cnt = {}; g.hands[i].forEach(k => { const m = monthOf(k); cnt[m] = (cnt[m] || 0) + 1; });
+    const cnt = {}; g.hands[i].forEach(k => { if (!isBonusKey(k)) { const m = monthOf(k); cnt[m] = (cnt[m] || 0) + 1; } });
     if (Object.values(cnt).some(v => v >= 4)) { tt = i; break; }
   }
   if (tt >= 0) {
@@ -297,7 +369,12 @@ function* flowBeginTurn(room) {
     return;
   }
   if (hand.length === 0) {
-    if (g.deck.length === 0) { yield* flowFinishByExhaustion(room); return; }
+    if (g.deck.length === 0) {
+      // 상대가 아직 낼 패(보너스 패 등)를 들고 있으면 상대 차례로 넘기고, 양쪽 다 비었으면 판 종료
+      const oppHas = g.hands[1 - seat].some(k => !isBombPassKey(k));
+      if (oppHas) { g.turnStart = false; yield EV({ t: 'sync' }); g.turn = 1 - seat; yield* flowBeginTurn(room); return; }
+      yield* flowFinishByExhaustion(room); return;
+    }
     // 폭탄 보너스 패 등으로 손패가 비었는데 더미가 남은 경우: 더미 한 장만 뒤집어 처리
     g.turnStart = false;
     yield EV({ t: 'sync' });
@@ -355,11 +432,44 @@ function* flowHandlePlay(room, seat, action) {
     yield* flowEndTurn(room, seat);
     return;
   }
+  if (c.bonus) {
+    // 보너스 패: 바닥에 내지 않고 즉시 내 피(먹은 패)로 들어가고, 상대 피 1장 가져오기 + 덱에서 1장 보충해 손패 장수 유지
+    g.hands[seat] = g.hands[seat].filter(k => k !== key);
+    yield EV({ t: 'sync' });
+    yield* flowResolveBonusPlay(room, seat, key);
+    if (g.roundOver) return;
+    yield* flowEndTurn(room, seat);
+    return;
+  }
   g.hands[seat] = g.hands[seat].filter(k => k !== key);
   yield EV({ t: 'sync' });
   yield* flowResolvePlayedCard(room, seat, key);
   if (g.roundOver) return;
   yield* flowEndTurn(room, seat);
+}
+
+/* 보너스 패를 손패에서 냈을 때: 즉시 내 피로 들어가고 → 상대 피 1장 가져오기 → 덱에서 1장 보충 */
+function* flowResolveBonusPlay(room, seat, key) {
+  const g = room.g;
+  const c = card(key);
+  g.just = [key];
+  g.eaten[seat].push(key);
+  ev(room, 'bonus_play', { seat, key, piVal: c.piVal });
+  yield EV({ t: 'bonusPlay', seat, key, piVal: c.piVal });
+  yield SLEEP(520);
+  // 상대 피 1장 가져오기 (상대 피가 없으면 가져오지 않음 · 1피 우선, 없으면 쌍피/보너스 중 1장)
+  const stolen = stealPiFor(room, seat, othersOf(seat));
+  yield EV({ t: 'piMove', seat, moved: stolen > 0, kind: 'steal', ms: stolen ? 320 : 160 });
+  yield SLEEP(stolen ? 320 : 160);
+  // 덱에서 1장 보충해 손패 장수를 맞춘다 (덱이 비었으면 보충 없음)
+  if (g.deck.length > 0) {
+    const sup = g.deck.shift();
+    g.hands[seat].push(sup);
+    ev(room, 'bonus_supply', { seat });
+    yield EV({ t: 'bonusSupply', seat });
+    yield SLEEP(360);
+  }
+  g.turnIsFinal = willBeFinalTurn(room);
 }
 
 function* flowDeclareShake(room, seat, month) {
@@ -376,33 +486,30 @@ function* flowRevealShake(room, seat, month) {
   yield SLEEP(1250);
 }
 
+/* 수거 애니메이션 타이밍:
+   1) 손패를 바닥에 내면(slap) 짝이 있어도 바로 먹지 않고 바닥에 둔 채 대기(pending)
+   2) 덱에서 패를 뒤집어(flip → flipLand) 3) 뻑이 아니면 그때 손패 짝 + 뒤집은 패 짝을 한꺼번에 수거(eat),
+   4) 뻑이 나면 대기하던 손패 짝도 수거하지 않고 바닥에 쌓여 남긴다 */
 function* flowResolvePlayedCard(room, seat, key) {
   const g = room.g;
   const c = card(key);
   g.just = [key];
   g.floor.push(key);
-  yield EV({ t: 'slap', seat, key });
+  const m = g.floor.filter(k => k !== key && !isBonusKey(k) && monthOf(k) === c.month);
+  yield EV({ t: 'slap', seat, key, matched: m.length > 0 });
   yield SLEEP(350);
-  const m = g.floor.filter(k => k !== key && monthOf(k) === c.month);
-  let handTookNormal = false, handMonth = null, handFromDouble = false;
-  if (m.length === 0) {
-    /* 바닥에 깔림 */
-  } else if (m.length === 1) {
-    yield* flowDoTake(room, seat, [key, m[0]]);
-    handTookNormal = true; handMonth = c.month;
+  let pending = null;
+  if (m.length === 1) {
+    pending = { keys: [key, m[0]], normal: true, fromDouble: false, month: c.month, triple: false };
   } else if (m.length === 2) {
     const ans = yield WAIT({ type: 'choose', seat, matches: m.slice(), played: key, month: c.month });
     let chosen = m[0];
     if (ans && ans.key && m.includes(ans.key)) chosen = ans.key;
-    yield* flowDoTake(room, seat, [key, chosen]);
-    handTookNormal = true; handMonth = c.month; handFromDouble = true;
-  } else {
-    const self = g.beokkBy[c.month] === seat;
-    yield* flowDoTake(room, seat, [key, ...m]);
-    delete g.beokkBy[c.month];
-    if (self) yield* flowJappeok(room, seat); else yield* flowBeokkEat(room, seat);
+    pending = { keys: [key, chosen], normal: true, fromDouble: true, month: c.month, triple: false };
+  } else if (m.length >= 3) {
+    pending = { keys: [key, ...m], normal: false, fromDouble: false, month: c.month, triple: true };
   }
-  yield* flowFlipDeckCard(room, seat, { handTookNormal, handFromDouble, handMonth });
+  yield* flowFlipDeckCard(room, seat, { pending });
 }
 
 function* flowDoTake(room, seat, keys) {
@@ -412,6 +519,7 @@ function* flowDoTake(room, seat, keys) {
   g.eaten[seat].push(...keys);
   g.just = keys.slice();
   g.lastTaker = seat;
+  if (g.floor.length === 0) g.lastTakeFinal = !!g.turnIsFinal;   // 바닥을 비운 순간이 마지막 턴인지 기록
   ev(room, 'take', { seat, keys: keys.slice() });
   yield EV({ t: 'eat', seat, keys: keys.slice() });
   yield SLEEP(170);
@@ -425,6 +533,8 @@ function* flowDoTake(room, seat, keys) {
     }
   }
   yield* flowCheckAnnounce(room, seat, before);
+  yield* flowCheckThreat(room, seat);
+  yield* flowCheckThreat(room, 1 - seat);
 }
 
 function* flowCheckAnnounce(room, seat, before) {
@@ -437,38 +547,88 @@ function* flowCheckAnnounce(room, seat, before) {
   }
 }
 
+/* 족보 임박 비상 경고: 상대가 그 족보 2장을 모았고(1장만 남음) 상대(나)가 그 족보 패를 1장도 먹지 않았을 때만
+   (내가 이미 1장 이상 먹어 족보가 깨진 경우에는 경고하지 않는다 — 실제 상대가 완성 가능할 때만) */
+function* flowCheckThreat(room, seat) {
+  const g = room.g;
+  if (!g.threat) g.threat = [{}, {}];
+  for (const kind of ['cho', 'hong', 'cheong', 'godeuli']) {
+    const mine = jokboSetCount(room, seat, kind);
+    const opp = jokboSetCount(room, 1 - seat, kind);
+    const active = (mine === 2 && opp === 0);
+    if (active && !g.threat[seat][kind]) {
+      g.threat[seat][kind] = true;
+      ev(room, 'threat', { seat, kind });
+      yield EV({ t: 'threat', seat, kind });
+      yield SLEEP(900);
+    } else if (!active) {
+      g.threat[seat][kind] = false;
+    }
+  }
+}
+
 function* flowFlipDeckCard(room, seat, ctx) {
   const g = room.g;
-  const { handTookNormal = false, handFromDouble = false, handMonth = null } = ctx || {};
-  if (g.deck.length === 0) return;
-  const flipped = g.deck.shift();
-  g.drawn = flipped; g.just = [flipped];
-  yield EV({ t: 'flip', key: flipped, seat });
-  yield SLEEP(330);
-  g.drawn = null;
-  const fm = g.floor.filter(k => monthOf(k) === monthOf(flipped));
-  if (fm.length === 0) {
-    g.floor.push(flipped); g.just = [flipped];
-    yield EV({ t: 'flipLand', slap: false, key: flipped });
-    yield SLEEP(140);
+  const { pending = null } = ctx || {};
+  let flipped = null;
+  if (g.deck.length === 0) {
+    // 뒤집을 패가 없으면(마지막 수) 대기 중이던 손패 짝을 지금 수거
+    g.turnIsFinal = willBeFinalTurn(room);
+    if (pending) yield* flowDoTake(room, seat, pending.keys);
     return;
   }
+  // 뒤집은 패가 보너스 패면 즉시 뒤집은 사람의 피로 들어가고, 덱에서 1장 보충해 다시 뒤집는다
+  while (g.deck.length > 0) {
+    g.turnIsFinal = willBeFinalTurn(room);
+    flipped = g.deck.shift();
+    g.drawn = flipped; g.just = [flipped];
+    yield EV({ t: 'flip', key: flipped, seat });
+    yield SLEEP(330);
+    g.drawn = null;
+    if (isBonusKey(flipped)) {
+      const bkey = flipped; flipped = null;
+      g.just = [bkey];
+      g.eaten[seat].push(bkey);
+      ev(room, 'bonus_flip', { seat, key: bkey });
+      yield EV({ t: 'bonusFlip', seat, key: bkey, piVal: card(bkey).piVal });
+      yield SLEEP(460);
+      continue;
+    }
+    break;
+  }
+  if (!flipped) {
+    // 보너스 패를 먹은 뒤 덱이 비었음 → 대기 중이던 손패 짝만 수거
+    if (pending) yield* flowDoTake(room, seat, pending.keys);
+    return;
+  }
+  const baseFloor = g.floor.filter(k => !(pending && pending.keys.includes(k)));
+  const fm = baseFloor.filter(k => !isBonusKey(k) && monthOf(k) === monthOf(flipped));
   g.floor.push(flipped); g.just = [flipped];
+  if (fm.length === 0) {
+    yield EV({ t: 'flipLand', slap: false, key: flipped });
+    yield SLEEP(140);
+    // 뻑이 아니므로 대기 중이던 손패 짝을 이제 한꺼번에 수거
+    if (pending) yield* flowDoTake(room, seat, pending.keys);
+    return;
+  }
   yield EV({ t: 'flipLand', slap: true, key: flipped });
   yield SLEEP(360);
   if (fm.length === 1) {
-    const isTtadak = handTookNormal && handFromDouble && handMonth === monthOf(flipped);
-    yield* flowDoTake(room, seat, [flipped, fm[0]]);
+    const isTtadak = !!(pending && pending.normal && pending.fromDouble && pending.month === monthOf(flipped));
+    const takeKeys = [...(pending ? pending.keys : []), flipped, fm[0]];
+    yield* flowDoTake(room, seat, takeKeys);   // 손패 짝 + 뒤집은 패 짝을 한꺼번에 수거
     if (isTtadak) yield* flowTtadakBonus(room, seat);
-    else if (handTookNormal) yield* flowJjokBonus(room, seat);
+    else if (pending && pending.normal) yield* flowJjokBonus(room, seat);
   } else if (fm.length === 2) {
-    const month = monthOf(flipped);
-    g.beokkBy[month] = seat;
-    yield* flowBeokkPenalty(room, seat, month, false);
+    // 뻑! → 대기 중이던 손패 짝도 수거되지 않고 바닥에 쌓여 남는다
+    if (pending) g.just = pending.keys.slice();
+    g.beokkBy[monthOf(flipped)] = seat;
+    yield* flowBeokkPenalty(room, seat, monthOf(flipped), false);
   } else {
     const month = monthOf(flipped);
     const self = g.beokkBy[month] === seat;
-    yield* flowDoTake(room, seat, [flipped, ...fm]);
+    const takeKeys = [...(pending ? pending.keys : []), flipped, ...fm];
+    yield* flowDoTake(room, seat, takeKeys);
     delete g.beokkBy[month];
     if (self) yield* flowJappeok(room, seat); else yield* flowBeokkEat(room, seat);
   }
@@ -480,7 +640,7 @@ function* flowBeokkPenalty(room, seat, month, quiet) {
   yield EV({ t: 'bbeok', seat, month, quiet: !!quiet });
   yield SLEEP(420);
   const moved = givePiFrom(room, seat, othersOf(seat));
-  yield EV({ t: 'piMove', seat, moved: moved > 0, ms: moved ? 260 : 120 });
+  yield EV({ t: 'piMove', seat, moved: moved > 0, kind: 'give', ms: moved ? 260 : 120 });
   yield SLEEP(moved ? 260 : 120);
 }
 function* flowBeokkEat(room, seat) {
@@ -488,7 +648,7 @@ function* flowBeokkEat(room, seat) {
   yield EV({ t: 'bbeokEat', seat });
   yield SLEEP(420);
   const moved = stealPiFor(room, seat, othersOf(seat));
-  yield EV({ t: 'piMove', seat, moved: moved > 0, ms: 300 });
+  yield EV({ t: 'piMove', seat, moved: moved > 0, kind: 'steal', ms: 300 });
   yield SLEEP(300);
 }
 function* flowJappeok(room, seat) {
@@ -496,15 +656,18 @@ function* flowJappeok(room, seat) {
   yield EV({ t: 'jappeok', seat });
   yield SLEEP(420);
   const moved = givePiFrom(room, seat, othersOf(seat));
-  yield EV({ t: 'piMove', seat, moved: moved > 0, ms: 300 });
+  yield EV({ t: 'piMove', seat, moved: moved > 0, kind: 'give', ms: 300 });
   yield SLEEP(300);
 }
 function* flowJjokBonus(room, seat) {
+  const g = room.g;
+  // 마지막 턴 예외: 마지막 수에서는 쪽 없음 (피를 가져오지 않는다)
+  if (g.turnIsFinal) { ev(room, 'jjok_skip_final', { seat }); return; }
   ev(room, 'jjok', { seat });
   yield EV({ t: 'jjok', seat });
   yield SLEEP(380);
   const moved = stealPiFor(room, seat, othersOf(seat));
-  yield EV({ t: 'piMove', seat, moved: moved > 0, ms: 300 });
+  yield EV({ t: 'piMove', seat, moved: moved > 0, kind: 'steal', ms: 300 });
   yield SLEEP(300);
 }
 function* flowTtadakBonus(room, seat) {
@@ -512,7 +675,7 @@ function* flowTtadakBonus(room, seat) {
   yield EV({ t: 'ttadak', seat });
   yield SLEEP(380);
   const moved = stealPiFor(room, seat, othersOf(seat));
-  yield EV({ t: 'piMove', seat, moved: moved > 0, ms: 300 });
+  yield EV({ t: 'piMove', seat, moved: moved > 0, kind: 'steal', ms: 300 });
   yield SLEEP(300);
 }
 function* flowSseulBonus(room, seat) {
@@ -520,20 +683,20 @@ function* flowSseulBonus(room, seat) {
   yield EV({ t: 'sseul', seat });
   yield SLEEP(400);
   const moved = stealPiFor(room, seat, othersOf(seat));
-  yield EV({ t: 'piMove', seat, moved: moved > 0, ms: 280 });
+  yield EV({ t: 'piMove', seat, moved: moved > 0, kind: 'steal', ms: 280 });
   yield SLEEP(280);
 }
 
 function findShakeMonths(room, seat) {
   const g = room.g;
   const cnt = {};
-  g.hands[seat].forEach(k => { if (!isBombPassKey(k)) { const m = monthOf(k); cnt[m] = (cnt[m] || 0) + 1; } });
+  g.hands[seat].forEach(k => { if (!isBombPassKey(k) && !isBonusKey(k)) { const m = monthOf(k); cnt[m] = (cnt[m] || 0) + 1; } });
   return Object.keys(cnt).map(Number).filter(m => cnt[m] >= 3 && !g.shaken.includes(seat + ':' + m) && !g.floor.some(k => monthOf(k) === m));
 }
 function findBombMonths(room, seat) {
   const g = room.g;
   const cnt = {};
-  g.hands[seat].forEach(k => { if (!isBombPassKey(k)) { const m = monthOf(k); cnt[m] = (cnt[m] || 0) + 1; } });
+  g.hands[seat].forEach(k => { if (!isBombPassKey(k) && !isBonusKey(k)) { const m = monthOf(k); cnt[m] = (cnt[m] || 0) + 1; } });
   return Object.keys(cnt).map(Number).filter(m => cnt[m] >= 3 && g.floor.some(k => monthOf(k) === m));
 }
 
@@ -546,6 +709,7 @@ function* flowDoBomb(room, seat, month) {
   if (three.length < 3 || !fourth) return false;
   // 1) 같은 월 3장을 한꺼번에 바닥에 내고, 바닥의 같은 월 1장과 함께 4장 모두 먹기
   g.hands[seat] = hand.filter(k => !three.includes(k));
+  g.turnIsFinal = willBeFinalTurn(room);
   g.floor.push(...three); g.just = three.slice();
   yield EV({ t: 'bombPlay', seat, month, cards: three.slice() });
   yield SLEEP(260 + 560);
@@ -553,6 +717,7 @@ function* flowDoBomb(room, seat, month) {
   const taken = [...three, fourth];
   g.floor = g.floor.filter(k => !taken.includes(k));
   g.eaten[seat].push(...taken); g.just = taken.slice(); g.lastTaker = seat;
+  if (g.floor.length === 0) g.lastTakeFinal = !!g.turnIsFinal;
   ev(room, 'bomb', { seat, month });
   yield EV({ t: 'bombEat', seat, keys: taken.slice() });
   yield SLEEP(220);
@@ -565,9 +730,11 @@ function* flowDoBomb(room, seat, month) {
     }
   }
   yield* flowCheckAnnounce(room, seat, before);
+  yield* flowCheckThreat(room, seat);
+  yield* flowCheckThreat(room, 1 - seat);
   // 2) 보상: 상대 피 1장 뺏기 + 폭탄 배수 ×2
   const stolen = stealPiFor(room, seat, othersOf(seat));
-  yield EV({ t: 'piMove', seat, moved: stolen > 0, ms: stolen ? 320 : 200 });
+  yield EV({ t: 'piMove', seat, moved: stolen > 0, kind: 'steal', ms: stolen ? 320 : 200 });
   yield SLEEP(stolen ? 320 : 200);
   g.mult[seat] = (g.mult[seat] || 1) * 2; g.bombBy[seat] = (g.bombBy[seat] || 0) + 1;
   yield EV({ t: 'bombMult', seat });
@@ -594,6 +761,8 @@ function* flowEndTurn(room, seat) {
     const v = act && act.value;
     if (v === 'stop') {
       ev(room, 'stop', { seat, score: sc });
+      yield EV({ t: 'stop', seat, score: sc });
+      yield SLEEP(460);
       yield* flowSettleWin(room, seat, { via: 'stop' });
       return;
     }
@@ -611,8 +780,9 @@ function* flowEndTurn(room, seat) {
 
 function* flowFinishByExhaustion(room) {
   const g = room.g;
-  // 판쓸이: 마지막까지 바닥에 패가 하나도 남지 않았으면 마지막에 바닥을 쓴 사람이 피 1장씩 뺏기
-  if (g.floor.length === 0 && g.lastTaker != null) {
+  // 판쓸이: 마지막까지 바닥에 패가 하나도 남지 않았을 때 마지막에 바닥을 쓴 사람이 피 1장씩 뺏기
+  // 단, 마지막 턴(양쪽 마지막 손패/덱 소진 마지막 수)에 바닥을 비운 경우는 쓸 없음
+  if (g.floor.length === 0 && g.lastTaker != null && !g.lastTakeFinal) {
     yield* flowSseulBonus(room, g.lastTaker);
   }
   const scores = [currentScore(room, 0), currentScore(room, 1)];
@@ -819,9 +989,10 @@ function tick(room, now) {
 }
 
 module.exports = {
-  DECK48, CARD_BY_KEY, ANTE_PRESETS, THRESHOLD, ROUND_ITEM_MAX,
+  DECK48, DECK51, BONUS_CARDS, BONUS_KEYS, CARD_BY_KEY, ANTE_PRESETS, THRESHOLD, ROUND_ITEM_MAX,
   START_MONEY, FREE_CHARGE_AMOUNT, POINT_VALUE, FREE_CHARGE_MAX, MONEY_MAX,
   antePoint, startGame, newGame, handleAction, nextRound, freeCharge, tick,
   snapshotFor, rawSnap, redact, pendingFor, takeEvents, findShakeMonths, findBombMonths,
-  scoreBreakdown, currentScore, applyGo, computeSettlement, monthOf, isBombPassKey, hasKukjin, todayKey
+  scoreBreakdown, currentScore, applyGo, computeSettlement, monthOf, isBombPassKey, isBonusKey, isBonusCard, hasKukjin, todayKey,
+  JOKBO_SETS, jokboSetCount, jokboSetProgress, willBeFinalTurn
 };

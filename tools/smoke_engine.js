@@ -26,8 +26,22 @@ function allKeys(room) {
 function checkConservation(room) {
   const g = room.g;
   const ks = allKeys(room).filter(k => !k.startsWith('bp:'));
-  assert.strictEqual(ks.length, 48, 'card total ' + ks.length);
-  assert.strictEqual(new Set(ks).size, 48, 'card unique');
+  assert.strictEqual(ks.length, 51, 'card total ' + ks.length);
+  assert.strictEqual(new Set(ks).size, 51, 'card unique');
+  // 보너스 패 3장(보너스 쌍피 2장 · 보너스 3피 1장) 보존 확인
+  const bks = ks.filter(k => engine.BONUS_KEYS.includes(k));
+  assert.strictEqual(bks.length, 3, 'bonus cards 3: ' + bks.join(','));
+  engine.BONUS_KEYS.forEach(bk => assert(ks.includes(bk), 'bonus card missing ' + bk));
+  // 피 합계에 보너스 패(2피·3피)가 반영되는지 수동 계산과 대조
+  for (const seat of [0, 1]) {
+    let manual = 0;
+    for (const k of g.eaten[seat]) {
+      const c = engine.CARD_BY_KEY[k]; if (!c) continue;
+      if (c.kind === 'pi') manual += (c.piVal || 0);
+      else if (c.kind === 'yeol' && c.month === 9 && g.kukjinPi[seat]) manual += 2;
+    }
+    assert.strictEqual(engine.scoreBreakdown(room, seat).piSum, manual, 'piSum matches eaten pi value (seat ' + seat + ')');
+  }
   const sum = room.players[0].money + room.players[1].money;
   assert(sum >= 0, 'money >= 0');
   assert(room.players.every(p => p.money >= 0), 'no negative money');
@@ -50,7 +64,7 @@ function privacyCheck(room, seat) {
 
 function rand(n) { return Math.floor(Math.random() * n); }
 
-const stats = { rounds: 0, settles: 0, nagari: 0, allIn: 0, bombs: 0, shakes: 0, kukjin: 0, chooses: 0, gostops: 0, peeks: 0, maxSteps: 0 };
+const stats = { rounds: 0, settles: 0, nagari: 0, allIn: 0, bombs: 0, shakes: 0, kukjin: 0, chooses: 0, gostops: 0, peeks: 0, maxSteps: 0, bonusPlays: 0, bonusFlips: 0, bonusDeals: 0, bonusSupplies: 0, threats: 0, jjok: 0, ttadak: 0, sseul: 0, lastTurn: 0 };
 const checkedSt = new WeakSet();
 
 /* 방금 끝난 판의 정산을 직전 보유 판돈(before)과 대조한다 (같은 정산은 한 번만 검사) */
@@ -91,7 +105,7 @@ function playOneRound(room, maxActions = 4000) {
     const seat = p.seat;
     if (p.type === 'play') {
       // 가끔 뒷패보기 (아이템 켜진 방)
-      if (room.allowItems && room.g.peekLeft[seat] > 0 && Math.random() < 0.15) {
+      if (room.allowItems && room.g.peekLeft[seat] > 0 && room.g.deck.length > 0 && Math.random() < 0.15) {
         const r = engine.handleAction(room, seat, { act: 'peek' });
         assert(r.ok && r.peek && typeof r.peek.key === 'string');
         stats.peeks++;
@@ -124,8 +138,31 @@ function playOneRound(room, maxActions = 4000) {
     if (actions % 7 === 0) { privacyCheck(room, 0); privacyCheck(room, 1); }
     // 이벤트 스냅샷도 검사
     const evs = engine.takeEvents(room);
+    // 수거 애니메이션 순서: 손패 slap → 덱 flip → eat (뒤집기 전에 먼저 eat 하지 않는다)
+    const firstIdx = (t) => evs.findIndex(e => e.t === t);
+    const iSlap = firstIdx('slap'), iFlip = firstIdx('flip'), iEat = firstIdx('eat');
+    if (iSlap >= 0 && iFlip >= 0) assert(iSlap < iFlip, 'slap must come before flip');
+    if (iFlip >= 0 && iEat >= 0) assert(iFlip < iEat, 'flip must come before eat (deferred collection)');
     for (const e of evs) {
-      if (e.t === 'bombPlay') stats.bombs += 0;
+      if (e.t === 'bonusPlay') stats.bonusPlays++;
+      if (e.t === 'bonusFlip') stats.bonusFlips++;
+      if (e.t === 'bonusDeal') stats.bonusDeals++;
+      if (e.t === 'bonusSupply') stats.bonusSupplies++;
+      if (e.t === 'threat') {
+        stats.threats++;
+        // 비상 경고 조건: 해당 좌석이 족보 2장 + 상대는 0장
+        assert.strictEqual(engine.jokboSetCount(room, e.seat, e.kind), 2, 'threat owner has 2 cards: ' + e.kind);
+        assert.strictEqual(engine.jokboSetCount(room, 1 - e.seat, e.kind), 0, 'threat: opponent has none of ' + e.kind);
+      }
+      if (e.t === 'jjok') {
+        stats.jjok++;
+        // 마지막 턴 판정: 이벤트 시점 스냅샷에서 양쪽 손패가 비었으면(마지막 손패를 낸 뒤 ~ 덱 소진 마지막 수) 쪽 없음이어야 한다
+        const sn = e.snap || {};
+        const anyHand = (sn.hands || []).some(h => h.some(k => !engine.isBombPassKey(k)));
+        assert(anyHand, 'jjok must not be awarded on the final turn');
+      }
+      if (e.t === 'ttadak') stats.ttadak++;
+      if (e.t === 'sseul') stats.sseul++;
     }
     stats.maxSteps = Math.max(stats.maxSteps, actions);
   }
@@ -191,6 +228,8 @@ function main() {
   }
   assert(stats.allIn > 0, 'all-in limited settlement path exercised: ' + stats.allIn);
   assert(stats.settles > 0 && stats.nagari >= 0);
+  assert(stats.bonusPlays > 0 && stats.bonusFlips > 0, 'bonus card paths exercised: ' + JSON.stringify(stats));
+  assert(stats.threats > 0, 'threat (비상 경고) event exercised: ' + JSON.stringify(stats));
   console.log('SMOKE OK', stats);
   // 프라이버시 단언: 상대 손패가 redact 결과에 없음
   const room = mkRoom(); engine.startGame(room);
