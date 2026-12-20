@@ -1,0 +1,8 @@
+node_modules/
+*.log
+.DS_Store
+shots/
+e2e_run*.log
+com_regression.log
+server.pid
+t0.txt

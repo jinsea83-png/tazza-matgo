@@ -1,0 +1,22 @@
+화투패 그림 48장 출처 및 라이선스 (고스톱 시안 v3)
+==============================================
+
+- 원본 제공: Wikimedia Commons, Category:PNG Hwatu (한국식 화투 48장 세트)
+  https://commons.wikimedia.org/wiki/Category:PNG_Hwatu
+- 제작: Marcus Richert가 Louie Mantia, Jr.의 Hanafuda 그래픽을 바탕으로 한국 화투 색감·선으로 다듬어 제작, Spenĉjo가 개별 카드로 추출·정리
+  (Commons 파일별 저작자 표기: Marcus Richert, Louie Mantia)
+- 라이선스: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+  https://creativecommons.org/licenses/by-sa/4.0/deed.ko
+
+변경 사항 (v3 시안 적용)
+- 위 Commons 원본 PNG(2150×3505)를 카드 1장당 가로 176px·세로 287px WebP 로 축소해 index.html 에 base64 data URI 로 내장
+- 카드 위에 N월·종류(★광/열/띠/피) 컬러 밴드·배지와 하단 캡션을 겹쳐 UI 카드로 구성
+- 동일한 48장 그림을 icon.svg/icon_512.png에는 360×642 PNG 렌더로 반영
+
+폴더 안내
+- orig/      : Commons 원본 PNG 48장 (2150×3505, 8-bit palette, RGBA) — 2단계 본 제작용 원본
+- thumb330/  : Wikimedia 330px 썸네일 PNG 48장 (330×538) — 시안 제작에 실제 사용한 소스
+- resized/   : WebP 48장 (176×287, quality 84) — index.html 내장본
+- cards.json : 키(예: "1:gwang", "1:tti:h", "1:pi:1") → 파일·원본 URL·저작자·라이선스 대응표
+- meta.json  : Commons API 원본 메타데이터(URL·크기·라이선스·저작자)
+- icon_card_back.png / icon_card_front.png : icon.svg 에 들어간 카드 렌더(1월 홍단, 8월 공산 ★광)

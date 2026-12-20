@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="ko">
+<!-- 화투패 앞면 그림: Wikimedia Commons Category:PNG Hwatu (Marcus Richert, Louie Mantia, Spenĉjo) · CC BY-SA 4.0 · 176×287 WebP 48장(public/cards) -->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,minimum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#04120E">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>타짜의 한판 (19+) — 성인 맞고 · 1인 COM · 2인 같이하기</title>
+<link rel="icon" type="image/png" href="icon_512.png">
+<link rel="apple-touch-icon" href="icon_512.png">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/multi.css">
+</head>
+<body>
+<div id="stage">
+
+  <!-- ============ 1. 로비 (1인 COM 대결 · 2인 같이하기) ============ -->
+  <section class="screen" id="screen-lobby">
+    <div class="lobby-wrap">
+      <header class="lobby-top">
+        <div class="brand">
+          <div class="brand-fan">
+            <div class="fan-card hcard t-gwang" data-card="3:gwang"></div>
+            <div class="fan-card hcard" data-card="1:tti:h"></div>
+            <div class="fan-card hcard t-gwang" data-card="8:gwang"></div>
+          </div>
+          <div class="brand-text">
+            <div class="brand-title">
+              <h1 class="logo">타짜의 한판</h1>
+              <span class="age-seal">19+</span>
+            </div>
+            <p class="tagline">성인 맞고 · 1인 COM 대결 · 2인 같이하기</p>
+          </div>
+        </div>
+        <button class="icon-btn" data-act="open-settings" aria-label="설정"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94a7.14 7.14 0 0 0 0-1.88l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.61-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.5.5 0 0 0-.5-.42h-3.84a.5.5 0 0 0-.5.42l-.36 2.54c-.58.24-1.12.56-1.62.94l-2.39-.96a.5.5 0 0 0-.61.22L2.65 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.14 7.14 0 0 0 0 1.88l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .61.22l2.39-.96c.5.38 1.04.7 1.62.94l.36 2.54a.5.5 0 0 0 .5.42h3.84a.5.5 0 0 0 .5-.42l.36-2.54c.58-.24 1.12-.56 1.62-.94l2.39.96a.5.5 0 0 0 .61-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.2A3.2 3.2 0 1 1 15.2 12 3.2 3.2 0 0 1 12 15.2z"/></svg></button>
+      </header>
+
+      <!-- 모드 선택: 1인 COM 대결 / 2인 같이하기 -->
+      <nav class="mode-bar" id="modeBar" aria-label="대전 방식 선택">
+        <button class="mode-btn selected" data-act="lobby-mode" data-mode="com"><span class="mb-ico">🤖</span><b>1인 COM 대결</b><small>혼자서 컴퓨터와 맞고</small></button>
+        <button class="mode-btn" data-act="lobby-mode" data-mode="multi"><span class="mb-ico">👥</span><b>2인 같이하기</b><small>초대 코드로 친구와 1:1</small></button>
+      </nav>
+
+      <!-- 1인 COM 대결 로비 (1단계 그대로) -->
+      <main class="lobby-main" id="comPane">
+        <section class="panel box players-box">
+          <div class="players-head">
+            <h2 class="box-title"><span class="step">1</span>내 캐릭터 선택</h2>
+            <span class="opp-note">상대: 컴퓨터(COM)</span>
+          </div>
+          <div class="char-grid" id="charGrid"></div>
+        </section>
+
+        <section class="panel box ante-box">
+          <h2 class="box-title"><span class="step">2</span>시작 판돈</h2>
+          <div class="ante-presets" id="antePresets"></div>
+          <div class="ante-summary" id="anteSummary"></div>
+          <button class="items-toggle" id="lobbyItemsToggle" data-act="toggle-items"><span>🎒 아이템 사용</span><b id="lobbyItemsTxt">켜기</b></button>
+        </section>
+      </main>
+
+      <!-- 2인 같이하기 로비 -->
+      <main class="lobby-main multi-main" id="multiPane" hidden>
+        <section class="panel box players-box">
+          <div class="players-head">
+            <h2 class="box-title"><span class="step">1</span>닉네임 · 캐릭터</h2>
+            <span class="opp-note" id="mpOppNote">2인 웹 대전</span>
+          </div>
+          <div class="mp-name-row">
+            <label class="mp-label" for="mpName">닉네임</label>
+            <input id="mpName" class="mp-input" type="text" maxlength="10" placeholder="플레이어 1" autocomplete="off" spellcheck="false" enterkeyhint="done">
+          </div>
+          <div class="char-grid" id="mpCharGrid"></div>
+        </section>
+
+        <section class="panel box ante-box">
+          <h2 class="box-title"><span class="step">2</span>방 설정 · 입장</h2>
+          <div class="ante-presets mp-ante" id="mpAntePresets"></div>
+          <div class="ante-summary" id="mpAnteSummary"></div>
+          <button class="items-toggle" id="mpItemsToggle" data-act="mp-toggle-items"><span>🎒 아이템 사용</span><b id="mpItemsTxt">켜기</b></button>
+          <div class="mp-join">
+            <div class="mp-join-row">
+              <input id="mpCode" class="mp-code-input" type="tel" inputmode="numeric" maxlength="4" placeholder="입장 코드 4자리" autocomplete="off" aria-label="4자리 입장 코드">
+              <button class="mp-join-btn" id="mpJoinBtn" data-act="room-join">입장</button>
+            </div>
+            <div class="mp-invite-note" id="mpInviteNote"></div>
+          </div>
+        </section>
+      </main>
+
+      <footer class="lobby-foot" id="comFoot">
+        <button class="start-btn" data-act="start-game"><span class="btn-ico">▶</span>게임 시작</button>
+      </footer>
+      <footer class="lobby-foot multi-foot" id="multiFoot" hidden>
+        <button class="start-btn" data-act="room-create"><span class="btn-ico">🏠</span>방 만들기</button>
+      </footer>
+    </div>
+  </section>
+
+  <!-- ============ 1-B. 대기실 (2인 같이하기 · 입장 코드 + 초대 링크) ============ -->
+  <section class="screen table-bg" id="screen-room">
+    <div class="room-inner">
+      <div class="room-panel panel">
+        <div class="room-head">
+          <div class="room-title">◆ 대기실 <span>2인 맞고 · 1:1 웹 대전</span></div>
+          <button class="icon-btn" data-act="open-settings" aria-label="설정"></button>
+        </div>
+        <div class="room-code-wrap">
+          <div class="rc-label">입장 코드</div>
+          <div class="room-code" id="roomCode"></div>
+          <button class="copy-btn" data-act="copy-code">코드 복사</button>
+        </div>
+        <div class="room-invite-wrap">
+          <div class="ri-label">초대 링크 <small>(상대방에게 보내면 코드가 자동으로 채워져요)</small></div>
+          <div class="room-invite-url" id="roomInviteUrl"></div>
+          <button class="copy-btn gold" data-act="copy-invite">초대 링크 복사</button>
+        </div>
+        <div class="room-players" id="roomPlayers"></div>
+        <div class="room-meta" id="roomMeta"></div>
+        <div class="room-status" id="roomStatus"></div>
+        <div class="room-btns" id="roomBtns"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 2. 맞고 인게임 ============ -->
+  <section class="screen table-bg" id="screen-matgo"><div class="game-inner"></div></section>
+
+</div>
+
+<!-- ============ 오버레이 레이어 ============ -->
+<div id="fxLayer"></div>
+
+<div id="choiceLayer" class="layer"></div>
+
+<div id="shakeLayer" class="layer"></div>
+
+<div id="goLayer" class="layer"></div>
+
+<div id="peekLayer" class="layer"></div>
+
+<div id="settleLayer" class="layer"></div>
+
+<!-- ============ 설정 팝업 (⚙️ 아이콘으로만 열림) ============ -->
+<div id="settingsLayer" class="layer">
+  <div class="settings-modal panel">
+    <div class="modal-head">
+      <div class="modal-title">◆ 설정</div>
+      <button class="modal-close" data-act="close-settings">✕</button>
+    </div>
+    <div class="set-stack">
+      <div class="set-card">
+        <div class="set-title">◆ 판돈 · 게임 리셋</div>
+        <div class="set-money-line" id="setMoneyLine">시작 판돈 <b>5,000냥</b> · 1점당 <b>50냥</b></div>
+        <div class="reset-row">
+          <button class="rst-btn gold" data-act="reset-money">◉ 판돈 리셋<small id="rstMoneySmall">모두 5,000냥으로 초기화 + 새 판</small></button>
+          <button class="rst-btn red" data-act="reset-game">↻ 게임 리셋<small>판돈 유지 · 새 판</small></button>
+        </div>
+      </div>
+      <div class="set-card">
+        <div class="set-title">♪ 효과음 · ◈ 족보 음성</div>
+        <div class="snd-row">
+          <span class="snd-name">효과음</span>
+          <button class="toggle on" id="tgSfx" data-act="toggle-sfx-set"><i></i></button>
+          <div class="slider" id="sfxSlider"><div class="slider-fill" id="sfxFill" style="width:70%"></div><div class="slider-knob" id="sfxKnob" style="left:70%"></div></div>
+          <span class="snd-val" id="sfxVal">70</span>
+        </div>
+        <div class="snd-row">
+          <span class="snd-name">족보 음성</span>
+          <button class="toggle on" id="tgVoice" data-act="toggle-voice-set"><i></i></button>
+          <div class="slider" id="voiceSlider"><div class="slider-fill" id="voiceFill" style="width:85%"></div><div class="slider-knob" id="voiceKnob" style="left:85%"></div></div>
+          <span class="snd-val" id="voiceVal">85</span>
+        </div>
+      </div>
+      <div class="set-card">
+        <div class="set-title">◆ 아이템 · 도움말</div>
+        <div class="set-item-row">
+          <button class="items-toggle" id="tgItems" data-act="toggle-items"><span>🎒 아이템 사용</span><b id="tgItemsTxt">켜기</b></button>
+          <button class="set-link-btn" data-act="open-item-shop">🛒 아이템 구매<small id="setItemPrice">1회 150냥 (점당 50냥 × 3배)</small></button>
+          <button class="set-link-btn help" data-act="open-help">📖 규칙·도움말</button>
+        </div>
+      </div>
+    </div>
+    <button class="close-btn" data-act="close-settings">닫기</button>
+    <div class="set-credit">화투패 아트: Marcus Richert / Louie Mantia (CC BY-SA 4.0) · 효과음·음성 자체 제작 · 2인 대전은 WebSocket 실시간</div>
+  </div>
+</div>
+
+<!-- ============ 오버레이: 먹은 패 크게 보기 · 아이템 구매 · 규칙 도움말 · 국진 선택 ============ -->
+<div id="eatenLayer" class="layer"></div>
+<div id="itemLayer" class="layer"></div>
+<div id="helpLayer" class="layer"></div>
+<div id="kukjinLayer" class="kukjin-layer"></div>
+
+<div id="toast"></div>
+
+<script src="js/art.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/app.js"></script>
+<script src="js/multi.js"></script>
+</body>
+</html>
