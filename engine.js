@@ -216,7 +216,8 @@ function redact(raw, seat) {
   o.freeLeft = raw.freeLeftArr[seat];
   o.myHand = raw.hands[seat].slice();            // 내 손패만
   o.oppHandCount = raw.hands[1 - seat].length;   // 상대는 장수만
-  o.just = raw.just.filter(k => !raw.hands[1 - seat].includes(k));   // 상대 손패 키는 하이라이트 목록에서도 제거
+  // 상대 손패 키는 하이라이트 목록(just)에서도 제거 — 보너스 패 보충으로 받은 더미 패가 여기로 새지 않게 한다
+  o.just = raw.just.filter(k => !raw.hands[1 - seat].includes(k));
   o.peekLeft = raw.peekLeftArr[seat]; o.peekUsed = raw.peekUsedArr[seat];
   return o;
 }
@@ -433,12 +434,20 @@ function* flowHandlePlay(room, seat, action) {
     return;
   }
   if (c.bonus) {
-    // 보너스 패: 바닥에 내지 않고 즉시 내 피(먹은 패)로 들어가고, 상대 피 1장 가져오기 + 덱에서 1장 보충해 손패 장수 유지
+    // 보너스 패: 바닥에 내지 않고 즉시 내 피(먹은 패)로 들어가고, 상대 피 1장 가져오기 + 덱에서 1장 보충해 손패 장수 유지.
+    // 턴을 넘기지 않고 내 차례를 유지한다 — 보충한 패가 다시 보너스 패여도 같은 규칙으로 계속 낼 수 있고,
+    // 보충받은 패(또는 남은 손패)로 일반 패를 낼 수 있다.
+    // 덱이 비어 보충할 패가 없고 내 손패도 0장이 된 극단적 엣지 케이스에서만 턴 종료/정산 흐름으로 넘긴다.
     g.hands[seat] = g.hands[seat].filter(k => k !== key);
     yield EV({ t: 'sync' });
     yield* flowResolveBonusPlay(room, seat, key);
     if (g.roundOver) return;
-    yield* flowEndTurn(room, seat);
+    if (g.hands[seat].length === 0 && g.deck.length === 0) {
+      yield* flowEndTurn(room, seat);
+      return;
+    }
+    // 같은 좌석(g.turn === seat)의 턴을 이어서 연다 → pending play(seat) → 보충받은 패 포함 내 손패에서 계속 내기
+    yield* flowBeginTurn(room);
     return;
   }
   g.hands[seat] = g.hands[seat].filter(k => k !== key);
@@ -448,7 +457,8 @@ function* flowHandlePlay(room, seat, action) {
   yield* flowEndTurn(room, seat);
 }
 
-/* 보너스 패를 손패에서 냈을 때: 즉시 내 피로 들어가고 → 상대 피 1장 가져오기 → 덱에서 1장 보충 */
+/* 보너스 패를 손패에서 냈을 때: 즉시 내 피로 들어가고 → 상대 피 1장 가져오기 → 덱에서 1장 보충
+   보충한 패는 내 손패로만 들어가고 이벤트·스냅샷에는 카드 키를 싣지 않는다(bonusSupply 는 seat 만 전달, 상대 스냅샷은 redact 로 상대 손패 키 제거) */
 function* flowResolveBonusPlay(room, seat, key) {
   const g = room.g;
   const c = card(key);
@@ -461,10 +471,11 @@ function* flowResolveBonusPlay(room, seat, key) {
   const stolen = stealPiFor(room, seat, othersOf(seat));
   yield EV({ t: 'piMove', seat, moved: stolen > 0, kind: 'steal', ms: stolen ? 320 : 160 });
   yield SLEEP(stolen ? 320 : 160);
-  // 덱에서 1장 보충해 손패 장수를 맞춘다 (덱이 비었으면 보충 없음)
+  // 덱 맨 위에서 1장 보충해 손패 장수를 맞춘다 (덱이 비었으면 보충 없음) — 보충 카드 키는 내 손패에만 두고 메시지에 노출하지 않는다
   if (g.deck.length > 0) {
     const sup = g.deck.shift();
     g.hands[seat].push(sup);
+    g.just = g.just.filter(k => k !== sup);   // 보충 패는 하이라이트(just)로도 새지 않게
     ev(room, 'bonus_supply', { seat });
     yield EV({ t: 'bonusSupply', seat });
     yield SLEEP(360);

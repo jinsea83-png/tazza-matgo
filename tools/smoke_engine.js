@@ -64,7 +64,7 @@ function privacyCheck(room, seat) {
 
 function rand(n) { return Math.floor(Math.random() * n); }
 
-const stats = { rounds: 0, settles: 0, nagari: 0, allIn: 0, bombs: 0, shakes: 0, kukjin: 0, chooses: 0, gostops: 0, peeks: 0, maxSteps: 0, bonusPlays: 0, bonusFlips: 0, bonusDeals: 0, bonusSupplies: 0, threats: 0, jjok: 0, ttadak: 0, sseul: 0, lastTurn: 0 };
+const stats = { rounds: 0, settles: 0, nagari: 0, allIn: 0, bombs: 0, shakes: 0, kukjin: 0, chooses: 0, gostops: 0, peeks: 0, maxSteps: 0, bonusPlays: 0, bonusFlips: 0, bonusDeals: 0, bonusSupplies: 0, bonusTurnKept: 0, bonusPrivacyChecks: 0, bonusChain: 0, threats: 0, jjok: 0, ttadak: 0, sseul: 0, lastTurn: 0 };
 const checkedSt = new WeakSet();
 
 /* 방금 끝난 판의 정산을 직전 보유 판돈(before)과 대조한다 (같은 정산은 한 번만 검사) */
@@ -131,6 +131,7 @@ function playOneRound(room, maxActions = 4000) {
       action = { act: 'kukjin', asPi: Math.random() < 0.5 };
     } else { throw new Error('unknown pending ' + p.type); }
     const before = room.players.map(x => x.money);
+    const handBefore = (p.type === 'play') ? room.g.hands[seat].slice() : null;
     const res = engine.handleAction(room, seat, action);
     assert(res.ok, 'action failed: ' + JSON.stringify(res) + ' ' + JSON.stringify(action));
     checkConservation(room);
@@ -138,6 +139,40 @@ function playOneRound(room, maxActions = 4000) {
     if (actions % 7 === 0) { privacyCheck(room, 0); privacyCheck(room, 1); }
     // 이벤트 스냅샷도 검사
     const evs = engine.takeEvents(room);
+    // ---- 보너스 패 턴 유지 + 비공개 보충 검증 ----
+    if (action.act === 'play' && engine.isBonusKey(action.key)) {
+      if (!room.g.roundOver) {
+        // 덱이 남았거나 내 손패가 남았으면 턴을 넘기지 않고 같은 좌석의 play 대기로 이어져야 한다
+        if (room.g.deck.length > 0 || room.g.hands[seat].some(k => !engine.isBombPassKey(k))) {
+          assert(room.g.pending && room.g.pending.type === 'play' && room.g.pending.seat === seat,
+            'bonus play must keep the same seat turn: pending=' + JSON.stringify(room.g.pending));
+          assert.strictEqual(room.g.turn, seat, 'bonus play must not advance turn');
+          assert.strictEqual(room.g.turnStart, true, 'bonus play turnStart true for kept turn');
+          stats.bonusTurnKept++;
+        }
+      }
+      const iB = evs.findIndex(e => e.t === 'bonusPlay');
+      const iSup = evs.findIndex((e, i) => i > iB && e.t === 'bonusSupply');
+      if (iSup >= 0) {
+        const iT = evs.findIndex((e, i) => i > iSup && e.t === 'turn');
+        if (iT >= 0) assert.strictEqual(evs[iT].seat, seat, 'turn event after bonusSupply must be the same seat');
+        else if (!room.g.roundOver) assert.fail('missing turn event after bonusSupply');
+      }
+      for (const e of evs) {
+        if (e.t !== 'bonusSupply' || !e.snap) continue;
+        const supKey = e.snap.hands[seat].find(k => !(handBefore || []).includes(k));
+        assert(supKey, 'bonusSupply snapshot must contain the newly supplied card in the seat hand');
+        const oppView = JSON.stringify(engine.redact(e.snap, 1 - seat));
+        assert(!oppView.includes('"' + supKey + '"'), 'bonusSupply supplied card leaked to opponent snapshot: ' + supKey);
+        assert(engine.redact(e.snap, seat).myHand.includes(supKey), 'supplied card must be visible in my own hand');
+        assert(!('key' in e) && !('card' in e), 'bonusSupply event must not carry a card key: ' + JSON.stringify(e).slice(0, 120));
+        stats.bonusPrivacyChecks++;
+        if (engine.isBonusKey(supKey)) {
+          // 보충한 패가 다시 보너스 패 → 같은 턴에 이어서 낼 수 있다(다음 play 대기로 이어짐)
+          stats.bonusChain++;
+        }
+      }
+    }
     // 수거 애니메이션 순서: 손패 slap → 덱 flip → eat (뒤집기 전에 먼저 eat 하지 않는다)
     const firstIdx = (t) => evs.findIndex(e => e.t === t);
     const iSlap = firstIdx('slap'), iFlip = firstIdx('flip'), iEat = firstIdx('eat');
@@ -151,8 +186,17 @@ function playOneRound(room, maxActions = 4000) {
       if (e.t === 'threat') {
         stats.threats++;
         // 비상 경고 조건: 해당 좌석이 족보 2장 + 상대는 0장
-        assert.strictEqual(engine.jokboSetCount(room, e.seat, e.kind), 2, 'threat owner has 2 cards: ' + e.kind);
-        assert.strictEqual(engine.jokboSetCount(room, 1 - e.seat, e.kind), 0, 'threat: opponent has none of ' + e.kind);
+        // (이벤트가 낸 시점의 스냅샷 기준 — 같은 handleAction 안에서 다음 좌석의 자동 뒤집기·수거가 이어질 수 있어 현재 상태 대신 e.snap 으로 검사한다)
+        if (e.snap) {
+          const def = engine.JOKBO_SETS[e.kind];
+          const cntAt = (snap, sd) => (snap.eaten[sd] || []).map(k => engine.CARD_BY_KEY[k]).filter(Boolean)
+            .filter(c => c.kind === def.kind && (def.kind !== 'tti' || c.ribbon === def.ribbon) && def.months.includes(c.month)).length;
+          assert.strictEqual(cntAt(e.snap, e.seat), 2, 'threat owner has 2 cards at event: ' + e.kind);
+          assert.strictEqual(cntAt(e.snap, 1 - e.seat), 0, 'threat: opponent has none of ' + e.kind + ' at event');
+        } else {
+          assert.strictEqual(engine.jokboSetCount(room, e.seat, e.kind), 2, 'threat owner has 2 cards: ' + e.kind);
+          assert.strictEqual(engine.jokboSetCount(room, 1 - e.seat, e.kind), 0, 'threat: opponent has none of ' + e.kind);
+        }
       }
       if (e.t === 'jjok') {
         stats.jjok++;
@@ -229,6 +273,8 @@ function main() {
   assert(stats.allIn > 0, 'all-in limited settlement path exercised: ' + stats.allIn);
   assert(stats.settles > 0 && stats.nagari >= 0);
   assert(stats.bonusPlays > 0 && stats.bonusFlips > 0, 'bonus card paths exercised: ' + JSON.stringify(stats));
+  assert(stats.bonusTurnKept > 0, 'bonus play turn-kept path exercised: ' + JSON.stringify(stats));
+  assert(stats.bonusPrivacyChecks > 0, 'bonus supply privacy checks exercised: ' + JSON.stringify(stats));
   assert(stats.threats > 0, 'threat (비상 경고) event exercised: ' + JSON.stringify(stats));
   console.log('SMOKE OK', stats);
   // 프라이버시 단언: 상대 손패가 redact 결과에 없음
@@ -236,5 +282,40 @@ function main() {
   const s0 = JSON.stringify(engine.snapshotFor(room, 0));
   for (const k of room.g.hands[1]) assert(!s0.includes('"' + k + '"'), 'leak ' + k);
   console.log('PRIVACY OK (opp hand keys not in payload)');
+  // 프라이버시 단언: 보너스 패 보충으로 더미 맨 위에서 내 손패로 들어온 카드 키가
+  // 상대에게 가는 모든 이벤트 스냅샷·상태(state) 어디에도 없어야 한다 (bonusPlay·bonusSupply·turn·state)
+  {
+    const room2 = mkRoom(); engine.startGame(room2);
+    const seat = room2.g.pending.seat, opp = 1 - seat;
+    room2.g.hands[seat] = ['bonus:pi2:1', '2:yeol', '3:yeol'];
+    room2.g.hands[opp] = ['12:pi:1', '4:yeol'];
+    room2.g.floor = ['6:pi:1', '7:pi:1'];
+    room2.g.eaten = [[], ['8:pi:1']];
+    room2.g.deck = ['5:yeol', '9:pi:1', '10:pi:1'];
+    engine.takeEvents(room2);
+    const r = engine.handleAction(room2, seat, { act: 'play', key: 'bonus:pi2:1' });
+    assert(r.ok, JSON.stringify(r));
+    const evs = engine.takeEvents(room2);
+    const names = evs.filter(e => e.t && e.t !== 'wait').map(e => e.t);
+    assert(names.includes('bonusPlay') && names.includes('bonusSupply') && names.includes('turn'), 'bonus events: ' + names.join(','));
+    assert.strictEqual(evs.filter(e => e.t === 'turn').pop().seat, seat, 'turn kept for same seat');
+    for (const e of evs) {
+      if (!e.snap) continue;
+      const toOpp = JSON.stringify(engine.redact(e.snap, opp));
+      for (const hid of ['5:yeol', '2:yeol', '3:yeol']) assert(!toOpp.includes('"' + hid + '"'), 'hand card ' + hid + ' leaked to opponent at event ' + e.t);
+      if (e.t === 'bonusSupply') {
+        assert.strictEqual(e.seat, seat);
+        assert(!('key' in e) && !('card' in e), 'bonusSupply carries no card key');
+      }
+    }
+    const stOpp = JSON.stringify(engine.snapshotFor(room2, opp));
+    for (const hid of ['5:yeol', '2:yeol', '3:yeol']) assert(!stOpp.includes('"' + hid + '"'), 'hand card ' + hid + ' leaked in opponent state');
+    const stMe = engine.snapshotFor(room2, seat);
+    assert(stMe.myHand.includes('5:yeol'), 'supplied card visible in my own hand (myHand)');
+    assert(room2.g.hands[seat].includes('5:yeol') && room2.g.eaten[seat].includes('bonus:pi2:1') && room2.g.eaten[seat].includes('8:pi:1'), 'bonus eaten + 1 pi stolen + supply in hand');
+    assert(room2.g.pending && room2.g.pending.type === 'play' && room2.g.pending.seat === seat, 'pending play for same seat after bonus play: ' + JSON.stringify(room2.g.pending));
+    assert(!stOpp.includes('"5:yeol"'));
+    console.log('PRIVACY OK (bonus supply card hidden from opponent · turn kept)');
+  }
 }
 main();

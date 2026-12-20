@@ -333,14 +333,14 @@ function assertDeck51(room) {
   assert.deepStrictEqual(room.g.eaten[opp], ['4:pi:1'], 'opponent keeps pi on last hand turn');
 }
 
-// ---- 10) 보너스 패(손패에서 내기): 즉시 내 피 + 상대 피 1장(1피 우선) + 덱 1장 보충 ----
+// ---- 10) 보너스 패(손패에서 내기): 즉시 내 피 + 상대 피 1장(1피 우선) + 덱 1장 비공개 보충 + 턴 유지 ----
 {
   const room = newActive();
   const seat = room.g.pending.seat, opp = 1 - seat;
   room.g.hands[seat] = ['bonus:pi2:1', '1:pi:1'];
   room.g.hands[opp] = ['12:pi:1'];
   room.g.floor = ['6:pi:1'];
-  room.g.deck = ['8:pi:1', '10:pi:1'];
+  room.g.deck = ['8:pi:1', '10:pi:1', '9:pi:1'];
   room.g.eaten = [[], ['11:pi:2', '6:pi:2', 'bonus:pi3:1']];
   engine.takeEvents(room);
   const r = engine.handleAction(room, seat, { act: 'play', key: 'bonus:pi2:1' });
@@ -350,15 +350,122 @@ function assertDeck51(room) {
   console.log('bonus-play events:', names.join(','));
   assert(evs.some(e => e.t === 'bonusPlay' && e.piVal === 2), 'bonusPlay event');
   assert(evs.some(e => e.t === 'piMove' && e.moved && e.kind === 'steal'), 'steal pi from opponent');
-  assert(evs.some(e => e.t === 'bonusSupply'), 'deck supply event');
+  assert(evs.some(e => e.t === 'bonusSupply' && e.seat === seat), 'deck supply event');
   assert(!evs.some(e => e.t === 'flip'), 'bonus play does not flip a card to the floor');
   assert(room.g.eaten[seat].includes('bonus:pi2:1'), 'bonus card goes straight to eaten');
   assert(room.g.eaten[seat].includes('6:pi:2'), '1-pi stolen first');
   assert(!room.g.eaten[seat].includes('11:pi:2') && !room.g.eaten[seat].includes('bonus:pi3:1'), 'double/triple pi kept when 1-pi exists');
   assert(room.g.hands[seat].length === 2 && room.g.hands[seat].includes('8:pi:1'), 'hand count kept by drawing 1 from deck');
-  assert.strictEqual(room.g.deck.length, 1, 'deck lost 1 card for the supply');
+  assert.strictEqual(room.g.deck.length, 2, 'deck lost 1 card for the supply');
   assert.strictEqual(room.g.floor.length, 1, 'floor untouched');
   assert.strictEqual(engine.scoreBreakdown(room, seat).piSum, 3, 'bonus double-pi 2 + stolen 1 pi = 3');
+  // 턴 유지: 턴을 넘기지 않고 같은 좌석의 play 대기로 이어지고, 같은 좌석 turn 이벤트가 나온다
+  const turns = evs.filter(e => e.t === 'turn');
+  assert(turns.length >= 1 && turns[turns.length - 1].seat === seat, 'turn event for the same seat after bonus play');
+  assert.strictEqual(room.g.turn, seat, 'g.turn stays on the same seat');
+  assert.strictEqual(room.g.turnStart, true, 'turnStart true for kept turn');
+  assert(room.g.pending && room.g.pending.type === 'play' && room.g.pending.seat === seat, 'pending play stays on same seat: ' + JSON.stringify(room.g.pending));
+  // 비공개: bonusSupply 이벤트에 카드 키 없음 · 상대 스냅샷·상태에 보충 패/남은 손패 없음 · 내 손패에는 있음
+  const supEv = evs.find(e => e.t === 'bonusSupply');
+  assert(!('key' in supEv) && !('card' in supEv), 'bonusSupply event carries no card key');
+  const oppEvView = JSON.stringify(engine.redact(supEv.snap, opp));
+  assert(!oppEvView.includes('"8:pi:1"'), 'supplied card key hidden from opponent event snapshot');
+  assert(!oppEvView.includes('"1:pi:1"'), 'remaining hand key hidden from opponent event snapshot');
+  const oppState = JSON.stringify(engine.snapshotFor(room, opp));
+  assert(!oppState.includes('"8:pi:1"'), 'supplied card key hidden from opponent state');
+  assert(engine.snapshotFor(room, seat).myHand.includes('8:pi:1'), 'supplied card visible in my own hand');
+  // 이어서 보충받은 패를 실제로 내기 → 정상 진행 후 상대 턴으로 넘어간다
+  engine.takeEvents(room);
+  const r2 = engine.handleAction(room, seat, { act: 'play', key: '8:pi:1' });
+  assert(r2.ok, 'supplied card playable on kept turn: ' + JSON.stringify(r2));
+  const evs2 = engine.takeEvents(room);
+  const names2 = evs2.filter(e => e.t && e.t !== 'wait').map(e => e.t);
+  console.log('bonus-next-play events:', names2.join(','));
+  assert(evs2.some(e => e.t === 'slap' && e.key === '8:pi:1'), 'played the supplied card');
+  assert(evs2.some(e => e.t === 'flip' && e.key === '10:pi:1'), 'flipped next deck card');
+  assert(room.g.pending && room.g.pending.type === 'play', 'pending play after follow-up');
+  assert.strictEqual(room.g.pending.seat, opp, 'turn passes to opponent after the follow-up normal play');
+  assert.strictEqual(room.g.turn, opp, 'g.turn advanced to opponent after follow-up');
+  assert(room.g.floor.includes('8:pi:1') && room.g.floor.includes('10:pi:1'), 'no match → both stay on floor');
+}
+// ---- 10b) 연속 보너스 패: 보충받은 패가 또 보너스 패여도 같은 턴에 계속 같은 규칙으로 낼 수 있다 ----
+{
+  const room = newActive();
+  const seat = room.g.pending.seat, opp = 1 - seat;
+  room.g.hands[seat] = ['bonus:pi2:1', 'bonus:pi3:1', '1:pi:1'];
+  room.g.hands[opp] = ['12:pi:1'];
+  room.g.floor = ['6:pi:1'];
+  room.g.deck = ['bonus:pi2:2', '9:pi:1', '10:pi:1', '11:pi:1'];
+  room.g.eaten = [[], ['5:pi:1', '4:pi:1']];
+  engine.takeEvents(room);
+  const r1 = engine.handleAction(room, seat, { act: 'play', key: 'bonus:pi2:1' });
+  assert(r1.ok, JSON.stringify(r1));
+  engine.takeEvents(room);
+  assert(room.g.hands[seat].includes('bonus:pi2:2'), 'first supply is another bonus card');
+  assert.strictEqual(room.g.hands[seat].length, 3, 'hand count kept at 3');
+  assert(room.g.pending && room.g.pending.type === 'play' && room.g.pending.seat === seat, '1st bonus keeps turn: ' + JSON.stringify(room.g.pending));
+  assert(room.g.eaten[seat].includes('5:pi:1') && room.g.eaten[seat].includes('bonus:pi2:1'), '1st bonus eaten + stole 1-pi');
+  const oppState = JSON.stringify(engine.snapshotFor(room, opp));
+  assert(!oppState.includes('"bonus:pi2:2"') && !oppState.includes('"bonus:pi3:1"') && !oppState.includes('"1:pi:1"'), 'supplied bonus card hidden from opponent state');
+  // 보충받은 보너스 패를 같은 턴에 연속으로 낸다
+  const r2 = engine.handleAction(room, seat, { act: 'play', key: 'bonus:pi2:2' });
+  assert(r2.ok, JSON.stringify(r2));
+  const evs2 = engine.takeEvents(room);
+  const names2 = evs2.filter(e => e.t && e.t !== 'wait').map(e => e.t);
+  console.log('bonus-chain events:', names2.join(','));
+  assert(evs2.some(e => e.t === 'bonusPlay' && e.key === 'bonus:pi2:2'), 'bonus chain play emitted');
+  assert(evs2.some(e => e.t === 'bonusSupply' && e.seat === seat), '2nd supply event');
+  assert(room.g.eaten[seat].includes('bonus:pi2:2') && room.g.eaten[seat].includes('4:pi:1'), '2nd bonus eaten + stole next 1-pi');
+  assert(room.g.hands[seat].includes('9:pi:1'), '2nd supply taken from deck top');
+  assert.strictEqual(room.g.hands[seat].length, 3, 'hand count kept at 3 after 2nd bonus');
+  assert(evs2.filter(e => e.t === 'turn').pop().seat === seat, 'turn event still same seat after 2nd bonus');
+  assert(room.g.pending && room.g.pending.type === 'play' && room.g.pending.seat === seat, '2nd bonus also keeps turn: ' + JSON.stringify(room.g.pending));
+  // 이어서 일반 패를 내면 정상 진행 후 턴이 상대에게 넘어간다
+  engine.takeEvents(room);
+  const r3 = engine.handleAction(room, seat, { act: 'play', key: '9:pi:1' });
+  assert(r3.ok, JSON.stringify(r3));
+  assert.strictEqual(room.g.turn, opp, 'turn passes to opponent after normal card on kept turn');
+  assert(room.g.pending && room.g.pending.type === 'play' && room.g.pending.seat === opp, 'pending play opponent');
+}
+// ---- 10c) 보너스 패 엣지: 덱이 비어 보충할 패가 없고 내 손패도 0장 → 안전하게 턴 종료/정산 흐름 ----
+{
+  const room = newActive();
+  const seat = room.g.pending.seat, opp = 1 - seat;
+  room.g.hands[seat] = ['bonus:pi3:1'];
+  room.g.hands[opp] = ['12:pi:1', '2:pi:1'];
+  room.g.floor = ['6:pi:1'];
+  room.g.deck = [];
+  room.g.eaten = [[], ['5:pi:1']];
+  engine.takeEvents(room);
+  const r = engine.handleAction(room, seat, { act: 'play', key: 'bonus:pi3:1' });
+  assert(r.ok, JSON.stringify(r));
+  const evs = engine.takeEvents(room);
+  console.log('bonus-empty-deck edge events:', evs.filter(e => e.t && e.t !== 'wait').map(e => e.t).join(','));
+  assert(!evs.some(e => e.t === 'bonusSupply'), 'no supply when deck empty');
+  assert.strictEqual(room.g.hands[seat].length, 0, 'hand empty after bonus with empty deck');
+  assert(room.g.eaten[seat].includes('bonus:pi3:1') && room.g.eaten[seat].includes('5:pi:1'), 'bonus + stolen pi');
+  assert.strictEqual(room.g.turn, opp, 'edge: turn passes safely to opponent');
+  assert(room.g.pending && room.g.pending.type === 'play' && room.g.pending.seat === opp, 'edge: pending play opponent: ' + JSON.stringify(room.g.pending));
+}
+{
+  // 양쪽 모두 손패·덱이 비는 경우 → 나가리/정산으로 안전 종료
+  const room = newActive();
+  const seat = room.g.pending.seat, opp = 1 - seat;
+  room.g.hands[seat] = ['bonus:pi2:1'];
+  room.g.hands[opp] = [];
+  room.g.floor = ['6:pi:1'];
+  room.g.deck = [];
+  room.g.eaten = [[], []];
+  room.g.goCount = [0, 0];
+  engine.takeEvents(room);
+  const r = engine.handleAction(room, seat, { act: 'play', key: 'bonus:pi2:1' });
+  assert(r.ok, JSON.stringify(r));
+  const evs = engine.takeEvents(room);
+  console.log('bonus-empty-deck exhaust edge events:', evs.filter(e => e.t && e.t !== 'wait').map(e => e.t).join(','));
+  assert(room.g.roundOver, 'round ends safely when deck + hands exhausted');
+  assert(room.g.nagari || room.g.settlement, 'nagari or settlement produced');
+  assert.strictEqual(room.g.hands[seat].length, 0, 'hand empty');
+  assert.strictEqual(engine.snapshotFor(room, opp).oppHandCount, 0, 'opponent sees 0 hand cards');
 }
 // 1피가 없으면 쌍피 → 보너스 순으로 1장 · 상대 피가 없으면 안 가져온다
 {

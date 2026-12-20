@@ -1088,6 +1088,8 @@ async function humanPlay(key) {
   }
   if (card.bonus) {
     // 보너스 패: 바닥에 내지 않고 즉시 내 피로 → 상대 피 1장 가져오기 → 덱에서 1장 보충해 손패 장수 유지
+    // 턴을 넘기지 않고 내 차례를 유지한다 (보충한 패가 다시 보너스 패여도 계속 낼 수 있고, 일반 패도 낼 수 있다).
+    // 덱이 비어 보충할 패도 없고 내 손패도 0장이 된 극단적 경우에만 턴 종료/정산 흐름으로 넘긴다.
     p.hand = p.hand.filter(c => c !== card);
     G.players[seat].eaten.push(card); G.just.add(card.key);
     fxShout(card.bonus === 2 ? '보너스 쌍피!' : '보너스 3피!', 'gold'); Sound.sfxEat(); render(); await sleep(520);
@@ -1097,7 +1099,8 @@ async function humanPlay(key) {
     if (G.deck.length > 0) { p.hand.push(G.deck.shift()); Sound.sfxFlip(); render(); await sleep(360); }
     if (tk !== G.token) return;
     G.turnIsFinal = localWillBeFinal();
-    await endTurn(seat);
+    if (p.hand.length === 0 && G.deck.length === 0) { await endTurn(seat); return; }
+    await beginTurn();   // 같은 좌석(G.turn === seat)의 턴을 이어서 진행
     return;
   }
   p.hand = p.hand.filter(c => c !== card); render();
@@ -1715,7 +1718,7 @@ function openHelp() {
             <div class="help-rule"><b>생존 점</b> — <i class="surv-dot inline yellow"></i>노란 점(미소모) · <i class="surv-dot inline gray"></i>회색 점(2장 이상 먹힘)</div>
             <div class="help-rule"><b>흔들기 · 뻑 · 총통</b> — 흔들기: 바닥에 없는 월 3장을 손에 들면 3장에 <em>흔들기</em> 표시 · 내 턴에 그 패를 누르면 <em>“N월 패 3장을 흔드시겠습니까?”</em> 팝업 → <em>흔들기 ×2배</em>(3장 공개 후 1장 내기) 또는 그냥 1장 내기 · 뻑: 같은 월 3장(내면 피 1장) · 총통 즉시 승리</div>
             <div class="help-rule"><b>쪽 · 따닥 · 쓸</b> — 각각 <em>피 1장</em> 더 뺏기 · <em>마지막 턴</em>에는 쪽·쓸 없음</div>
-            <div class="help-rule"><b>보너스 패</b> — 보너스 쌍피 2장(각 2피)·보너스 3피 1장(3피) · 내면 즉시 내 피 + 상대 <em>피 1장</em>(1피 우선) + 덱 1장 보충 · 뒤집으면 즉시 먹고 한 장 더 뒤집기</div>
+            <div class="help-rule"><b>보너스 패</b> — 보너스 쌍피 2장(각 2피)·보너스 3피 1장(3피) · 내면 즉시 내 피 + 상대 <em>피 1장</em>(1피 우선) + 더미 맨 위에서 <em>1장 보충</em>(비공개) → <em>내 차례 유지</em>(보충한 패가 다시 보너스 패여도 계속 내 차례에 내기) · 뒤집으면 즉시 먹고 한 장 더 뒤집기</div>
             <div class="help-rule"><b>비상 경고</b> — 상대가 초단·홍단·청단·고도리를 <em>2장</em> 모으면 사이렌 경고 (내가 그 족보 패를 1장 이상 먹었으면 표시 안 함)</div>
             <div class="help-rule"><b>아이템</b> — 되돌리기·뒷패보기 한 판 각 <em>3회</em>까지 · 1회 구매 <em>점당 × 3배</em></div>
           </div>

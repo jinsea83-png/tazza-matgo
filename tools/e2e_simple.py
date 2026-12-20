@@ -5,7 +5,9 @@
  3) ?room=XXXX 초대 링크로 B가 로비 없이 즉시 자동 입장(이름 없으면 '손님') · 손님 자동 준비
  4) 큰 [▶ 게임 시작] → 2인 대국 → 뒷패보기/흔들기/폭탄/국진/고·스톱/정산 → 재대결 → 방 나가기
  5) 패 비공개(WS 프레임에 상대 손패 키 없음 · hands/chars 없음) · 412×915 + 1280×800 overflow 0 · 콘솔 에러 0
-사용: python3 tools/e2e_simple.py [--speed 0.12] [--hunt 12]
+ 6) 보너스 패 턴 유지 실플레이(A 412×915 · B 1280×800): 보너스 패 사용 → 먹은 피·상대 피 1장·더미 1장 감소·손패 10장 유지·상대 비공개·
+    '내 차례! 낼 패를 고르세요' 유지 → 이어서 다른 패를 실제로 내어 정상 진행(34·35 스크린샷)
+사용: python3 tools/e2e_simple.py [--speed 0.12] [--hunt 12] [--hunt 0]
 """
 import asyncio, os, sys, json, time, subprocess, pathlib, re, argparse
 os.environ.setdefault('FONTCONFIG_FILE', '/workspace/work/waterpark_game/fonts.conf')
@@ -58,6 +60,10 @@ STATE = '''() => {
     safePlayable: [...document.querySelectorAll('#screen-matgo .hand-row .hcard[data-act="play"]:not([data-bomb="1"]):not([data-shake="1"])')].map(e => e.dataset.key),
     bonusInHand: (meS != null && G.players[meS]) ? G.players[meS].hand.filter(c => c.bonus).map(c => c.key) : [],
     bonusInEaten: G.players ? G.players.map(p => (p.eaten || []).filter(c => c.bonus).length) : [],
+    eatenKeys: G.players ? G.players.map(p => (p.eaten || []).map(c => c.key)) : [],
+    piSum: (G.players && G.players.length === 2) ? [0, 1].map(i => { try { return window.__api.scoreBreakdown(i).piSum; } catch (e) { return 0; } }) : [],
+    bubble: ((document.querySelector('#screen-matgo .turn-bubble') || {}).textContent || '').trim(),
+    handRowMyturn: !!document.querySelector('#screen-matgo .hand-row.myturn'),
     threats: [...document.querySelectorAll('#fxLayer .threat-badge')].map(e => e.dataset.kind),
     fxBadges: [...document.querySelectorAll('#fxLayer .fx-badge')].map(e => e.textContent.replace(/\s+/g, ' ').trim()),
     money: G.players ? G.players.map(p => p.money) : [], names: G.players ? G.players.map(p => p.name) : [],
@@ -317,6 +323,181 @@ async def enter_room_host(pgA, name=None):
     await pgA.wait_for_selector('#screen-room.active', timeout=5000)
     await pgA.wait_for_timeout(250)
     return await pgA.evaluate(STATE)
+
+
+# ---------------- 보너스 패 턴 유지 · 비공개 보충 실플레이 검증 ----------------
+def _is_pi_key(k):
+    return (':pi:' in k) or k.startswith('bonus:pi')
+
+def _plain_pi_key(k):
+    # engine.js takeOnePi: dbl=false·bonus=false 인 일반 1피 (11:pi:2 · 12:pi:1 · bonus:* 는 제외)
+    return _is_pi_key(k) and not k.startswith('bonus:') and not k.startswith('11:') and not k.startswith('12:')
+
+def expected_pi_take(keys):
+    """상대 먹은 패에서 보너스 패가 가져올 피 1장(engine.takeOnePi 와 같은 우선순위)
+    1피 우선, 없으면 쌍피·보너스 중 피 값이 가장 낮은 1장(같은 값이면 일반 쌍피 먼저), 없으면 None"""
+    for k in keys:
+        if _plain_pi_key(k): return k
+    best = None
+    for k in keys:
+        if not _is_pi_key(k): continue
+        v = 3 if k.startswith('bonus:pi3') else 2   # 11:pi:2 · 12:pi:1 · bonus:pi2:* = 2피, bonus:pi3:1 = 3피
+        cand = (v, 1 if k.startswith('bonus:') else 0)
+        if best is None or cand < best[0]: best = (cand, k)
+    return best[1] if best else None
+
+
+async def bonus_turn_verify(b):
+    """A(412×915)가 손패 10장째 첫 차례에 가진 보너스 패를 실제로 내서
+     ① 내 먹은 피로 들어가고 ② 상대 피 1장 가져오고(우선순위 유지) ③ 더미 1장 줄고 손패 10장 유지(비공개 보충)
+     ④ 턴을 넘기지 않고 '내 차례! 낼 패를 고르세요' 유지 ⑤ 상대(B 1280×800) 프레임·화면엔 새 패 비공개
+     ⑥ 이어서 실제로 내 차례에 다른 패를 내어 정상 진행(상대 턴/정산)까지 2브라우저 실플레이로 검증한다."""
+    speed = 0.08
+    ctxA, pgA, recA = await new_ctx(b, 412, 915, True, speed)
+    ctxB, pgB, recB = await new_ctx(b, 1280, 800, False, speed)
+    out = {}
+    try:
+        await pgA.goto(BASE + '/'); await pgA.wait_for_timeout(400)
+        await pgA.fill('#mpName', '보라')
+        await pgA.click('#sbCreateBtn')
+        await pgA.wait_for_selector('#screen-room.active', timeout=5000); await pgA.wait_for_timeout(200)
+        code = (await pgA.evaluate(STATE))['roomCode']
+        await pgB.goto(BASE + '/?room=' + code); await pgB.wait_for_selector('#screen-room.active', timeout=6000); await pgB.wait_for_timeout(300)
+        await pgA.click('#roomBtns [data-act="room-start"]')
+        await pgA.wait_for_selector('#screen-matgo.active', timeout=6000); await pgB.wait_for_selector('#screen-matgo.active', timeout=6000)
+        await pgA.wait_for_timeout(350)
+        t0 = time.time(); rounds = 0; found = None
+        flagsA = {'allow_go': True}; flagsB = {'allow_go': True}
+        while time.time() - t0 < 230 and not found:
+            stA = await pgA.evaluate(STATE); stB = await pgB.evaluate(STATE)
+            if stA['screen'] != 'screen-matgo' or stB['screen'] != 'screen-matgo':
+                await pgA.wait_for_timeout(150); continue
+            if stA['settle'] and stB['settle']:
+                rounds += 1
+                for pg, stt in ((pgA, stA), (pgB, stB)):
+                    if any(x.startswith('free-charge:on') for x in stt['settleBtns']):
+                        await pg.click('#settleLayer [data-act="free-charge"]'); await pg.wait_for_timeout(50)
+                    elif any(x.startswith('next-round:on') for x in stt['settleBtns']):
+                        await pg.click('#settleLayer [data-act="next-round"]'); await pg.wait_for_timeout(50)
+                await pgA.wait_for_timeout(300); continue
+            # A(seat 0)의 그 판 첫 차례(손패 10장) + 손에 보너스 패 + 상대가 먹은 피 있음 → 이 순간을 가로채 검증한다
+            # (상대가 먹은 피가 1장 이상인 경우를 고른다 — 보너스 패의 '상대 피 1장 가져오기'까지 실제로 검증하기 위해)
+            cond = (stA['pending'] and stA['pending']['type'] == 'play' and stA['pending']['seat'] == stA['seat'] == 0
+                    and not stA['busy'] and not stA['draining'] and stA['playable'] > 0
+                    and len(stA['hand']) == 10 and len(stA['bonusInHand']) >= 1
+                    and expected_pi_take([k for k in stA['eatenKeys'][1] if _is_pi_key(k)]) is not None)
+            if cond:
+                dom_bonus = await pgA.evaluate('''() => [...document.querySelectorAll('#screen-matgo .hand-row .hcard[data-act="play"]')].filter(e => (e.dataset.key || '').startsWith('bonus:')).map(e => e.dataset.key)''')
+                cand = [k for k in dom_bonus if k in stA['bonusInHand']]
+                if cand:
+                    found = (cand[0], rounds + 1, stA, stB); break
+            # 아니면 빠른 배속으로 일반 진행(선택·흔들기·고스톱·국진 처리)
+            await step(pgA, flagsA, 'yes', True)
+            await step(pgB, flagsB, 'yes', True)
+            await pgA.wait_for_timeout(25)
+        check('보너스 패 턴 유지 검증: A 손패 10장 첫 차례 + 상대 먹은 피 보유 + 보너스 패 보유 순간 확보', found is not None, {'elapsed': round(time.time() - t0, 1), 'rounds_played': rounds})
+        if not found: return out
+        bkey, round_no, stA, stB = found
+        out['round'] = round_no; out['bonus_key'] = bkey
+        # 실시간 연출 확인을 위해 배속을 1로 되돌리고 클라이언트 이벤트 큐가 빈 상태를 기다린다
+        await pgA.evaluate('window.__MULTI_SPEED = 1'); await pgB.evaluate('window.__MULTI_SPEED = 1')
+        for _ in range(100):
+            stA = await pgA.evaluate(STATE)
+            if not stA['draining']: break
+            await pgA.wait_for_timeout(60)
+        bf = await pgA.evaluate(STATE); bf_opp = await pgB.evaluate(STATE)
+        seat = bf['seat']; opp = 1 - seat
+        rx_me0 = len(recA['rx']); rx_opp0 = len(recB['rx'])
+        # ---- 보너스 패 내기 ----
+        await pgA.click(f'#screen-matgo .hand-row .hcard[data-key="{bkey}"]', force=True)
+        af = None; t1 = time.time()
+        while time.time() - t1 < 9.0:
+            s = await pgA.evaluate(STATE)
+            if (not s['draining']) and (not s['busy']) and s['pending'] and s['pending']['type'] == 'play' and s['pending']['seat'] == seat:
+                af = s; break
+            await pgA.wait_for_timeout(60)
+        if af is None: af = await pgA.evaluate(STATE)
+        opp_after = await pgB.evaluate(STATE)
+        out['before'] = bf; out['after'] = af
+        # ① 낸 보너스 패가 내 먹은 피로 들어갔다
+        new_me = [k for k in af['eatenKeys'][seat] if k not in bf['eatenKeys'][seat]]
+        check('보너스 패 턴 유지: 낸 보너스 패가 내 먹은 피에 들어감', bkey in af['eatenKeys'][seat] and bkey in new_me, {'key': bkey, 'new': new_me})
+        # ② 상대 피 1장 가져오기 (1피 우선 · 상대 피가 없으면 0장)
+        opp_pi_before = [k for k in bf['eatenKeys'][opp] if _is_pi_key(k)]
+        exp_take = expected_pi_take(opp_pi_before)
+        stolen = [k for k in new_me if k != bkey]
+        opp_lost = [k for k in bf['eatenKeys'][opp] if k not in af['eatenKeys'][opp]]
+        if exp_take:
+            ok_steal = (stolen == [exp_take]) and (opp_lost == [exp_take]) and len(af['eatenKeys'][opp]) == len(bf['eatenKeys'][opp]) - 1
+        else:
+            ok_steal = (len(stolen) == 0) and (opp_lost == [])
+        check('보너스 패 턴 유지: 상대 피 1장 가져오기(1피 우선·없으면 0장)', ok_steal, {'opp_pi_before': opp_pi_before, 'expected': exp_take, 'stolen': stolen, 'opp_lost': opp_lost})
+        # ③ 더미 맨 위에서 1장 비공개 보충: 더미 1장 감소 · 손패 10장 유지 · 새 패 1장
+        gained = [k for k in af['hand'] if k not in bf['hand']]
+        check('보너스 패 턴 유지: 더미 1장 줄고 손패 10장 유지(새 패 1장 보충)', af['deckN'] == bf['deckN'] - 1 and len(af['hand']) == 10 and len(gained) == 1, {'deck': (bf['deckN'], af['deckN']), 'hand': (len(bf['hand']), len(af['hand'])), 'gained': gained})
+        sup_key = gained[0] if gained else None
+        # ④ 턴 유지: 여전히 A 차례 · 화면 문구 '내 차례! 낼 패를 고르세요'
+        check('보너스 패 턴 유지: 턴을 넘기지 않고 A 차례 유지(pending play · turnStart · 내 손패 클릭 가능)', af['pending'] and af['pending']['type'] == 'play' and af['pending']['seat'] == seat and af['turn'] == seat and af['handRowMyturn'] is True and af['playable'] >= 1, {'pending': af['pending'], 'turn': af['turn'], 'myturn': af['handRowMyturn'], 'playable': af['playable']})
+        check("보너스 패 턴 유지: 내 화면에 '내 차례! 낼 패를 고르세요' 유지", af['bubble'] == '내 차례! 낼 패를 고르세요', {'bubble': af['bubble']})
+        check('보너스 패 턴 유지: 상대(B) 화면은 여전히 대기 · 내 손패 장수 10장만 표시', opp_after['oppHandCount'] == 10 and opp_after['bubble'] != '내 차례! 낼 패를 고르세요' and not opp_after['handRowMyturn'], {'oppHandCount': opp_after['oppHandCount'], 'bubble': opp_after['bubble']})
+        # ⑤ 비공개: 상대(B)가 받은 WebSocket 프레임 어디에도 보충 패 키가 없고, 이벤트는 정상 전달
+        opp_frames = recB['rx'][rx_opp0:]
+        leaks = [f[:160] for f in opp_frames if sup_key and ('"' + sup_key + '"') in f]
+        check('보너스 패 비공개: 보충된 새 패 키가 상대(B) 수신 프레임에 0건', sup_key is not None and len(leaks) == 0, {'sup_key': sup_key, 'leaks': leaks[:2], 'frames': len(opp_frames)})
+        my_frames = recA['rx'][rx_me0:]
+        has_bp = any('"t":"bonusPlay"' in f for f in my_frames)
+        has_sup = any('"t":"bonusSupply"' in f for f in my_frames)
+        has_turn_same = any(('"t":"turn"' in f and ('"seat":%d' % seat) in f) for f in my_frames)
+        sup_nokey = all(('"key"' not in f.split('"t":"bonusSupply"')[1][:60]) for f in my_frames if '"t":"bonusSupply"' in f)
+        check('보너스 패 이벤트 전달: bonusPlay → bonusSupply(카드 키 없는 보충) → 같은 좌석 turn', has_bp and has_sup and sup_nokey and has_turn_same, {'bonusPlay': has_bp, 'bonusSupply': has_sup, 'sup_nokey': sup_nokey, 'turn_same': has_turn_same})
+        opp_dom = await pgB.evaluate('''(k) => ({ inDom: !!document.querySelector('#screen-matgo [data-hkey="' + k + '"]'), inHand: (window.__G.players[window.Multi._state.seat] || {hand: []}).hand.some(c => c.key === k) })''', sup_key)
+        check('보너스 패 비공개: 상대(B) 화면·클라이언트 상태에 보충 패 없음', opp_dom['inDom'] is False and opp_dom['inHand'] is False, opp_dom)
+        # 엔진 스냅샷 비공개(수신 프레임 전체 재검사)
+        eA = privacy_scan(recA['rx'], 0); eB = privacy_scan(recB['rx'], 1)
+        check('보너스 패 턴 유지 구간 패 비공개 유지(양쪽 수신 프레임)', not eA and not eB, (eA[:2], eB[:2]))
+        out['sup_key'] = sup_key
+        # ---- 스크린샷 34: 보너스 패 직후 턴 유지 화면 ----
+        await measure(pgA, '보너스 패 턴 유지 A 412×915')
+        await measure(pgB, '보너스 패 턴 유지 B 1280×800')
+        await shot(pgA, '34_bonus_turn_kept_A_412x915.png', 120)
+        await shot(pgB, '34_bonus_turn_kept_B_1280x800.png', 120)
+        # ⑥ 이어서 내(유지된) 차례에 다른 패를 실제로 내어 정상 진행 확인
+        cands = [k for k in af['safePlayable'] if k != bkey and not k.startswith('bonus:')]
+        if not cands: cands = [k for k in af['safePlayable'] if k != bkey]
+        pick = cands[0] if cands else None
+        rx_me1 = len(recA['rx'])
+        clicked = False
+        if pick:
+            await pgA.click(f'#screen-matgo .hand-row .hcard[data-key="{pick}"]', force=True); clicked = True
+        next_st = None; t2 = time.time()
+        while time.time() - t2 < 14.0 and clicked:
+            s = await pgA.evaluate(STATE); so = await pgB.evaluate(STATE)
+            if s['choice']: await pgA.click('#choiceLayer [data-act="choose"]')
+            elif s['shake']: await pgA.click('#shakeLayer [data-act="shake-no"]')
+            elif s['kukjin']: await pgA.click('#kukjinLayer [data-act="kukjin-mode"][data-pi="1"]')
+            elif s['go']: await pgA.click('#goLayer [data-act="gostop-stop"]')
+            if so['choice']: await pgB.click('#choiceLayer [data-act="choose"]')
+            elif so['shake']: await pgB.click('#shakeLayer [data-act="shake-no"]')
+            elif so['kukjin']: await pgB.click('#kukjinLayer [data-act="kukjin-mode"][data-pi="1"]')
+            elif so['go']: await pgB.click('#goLayer [data-act="gostop-stop"]')
+            s = await pgA.evaluate(STATE); so = await pgB.evaluate(STATE)
+            if not s['draining']:
+                if s['settle'] and so['settle']:
+                    next_st = s; break
+                if s['pending'] and s['pending']['type'] == 'play' and s['pending']['seat'] == opp:
+                    next_st = s; break
+            await pgA.wait_for_timeout(50)
+        my_frames2 = recA['rx'][rx_me1:]
+        played_ok = any(('"t":"slap"' in f and ('"key":"' + pick + '"') in f) for f in my_frames2) if pick else False
+        out['next_pick'] = pick
+        check('보너스 패 후 이어서 내기: 보충받은 턴에 다른 일반 패를 실제로 냄(slap 전달)', clicked and played_ok, {'pick': pick, 'played_ok': played_ok})
+        check('보너스 패 후 이어서 내기: 낸 뒤 정상 진행(상대 턴 또는 정산)', next_st is not None and ((next_st['pending'] and next_st['pending']['type'] == 'play' and next_st['pending']['seat'] == opp) or next_st['settle']), {'next_pending': next_st['pending'] if next_st else None, 'settle': next_st['settle'] if next_st else None})
+        await shot(pgA, '35_bonus_after_next_play_A_412x915.png', 150)
+        errs = [e for e in (recA['errs'] + recB['errs']) if 'favicon' not in e]
+        check('보너스 패 턴 유지 검증: 콘솔·페이지 에러 0', len(errs) == 0, errs[:4])
+    finally:
+        await ctxA.close(); await ctxB.close()
+    return out
 
 
 async def main():
@@ -750,6 +931,9 @@ async def main():
             await pgD.click('#screen-matgo [data-act="exit-lobby"]'); await pgD.wait_for_timeout(500)
             await ctxD.close(); await ctxE.close()
 
+            # ================= M. 보너스 패 턴 유지 실플레이 검증(A 412×915 · B 1280×800) =================
+            await bonus_turn_verify(b)
+
             # ================= L. 규칙 사냥(빠른 배속): 흔들기·폭탄·쪽/뻑·선택·국진·고/스톱·정산·재대결 =================
             if args.hunt > 0:
                 await rules_hunt(b, args)
@@ -876,7 +1060,27 @@ async def rules_hunt(b, args):
             check('규칙사냥 누적 프레임 패 비공개', False, (eA[:2], eB[:2])); break
     allrx = recA['rx'] + recB['rx']
     def has(sub): return any(sub in f for f in allrx)
+    # 실전 프레임에서 보너스 패 턴 유지 확인: bonusPlay 이벤트 뒤 같은 좌석 turn 이벤트 + pending play 같은 좌석
+    bonus_turn_kept_live = False
+    bonus_turn_passed_live = False
+    for f in allrx:
+        if '"t":"bonusPlay"' not in f: continue
+        try: m = json.loads(f)
+        except Exception: continue
+        if m.get('type') != 'update': continue
+        evs = m.get('events') or []
+        bp = next((e for e in evs if e.get('t') == 'bonusPlay'), None)
+        if not bp: continue
+        turns = [e for e in evs if e.get('t') == 'turn']
+        has_sup = any(e.get('t') == 'bonusSupply' for e in evs)
+        pend = m.get('pending') or {}
+        if has_sup and turns and turns[-1].get('seat') == bp.get('seat') and pend.get('type') == 'play' and pend.get('seat') == bp.get('seat'):
+            bonus_turn_kept_live = True
+        if not has_sup and turns and turns[-1].get('seat') != bp.get('seat'):
+            bonus_turn_passed_live = True   # 덱이 비어 보충 없이 손패 0장이 된 엣지(턴 넘김)
     flags_seen = {
+        'bonusTurnKept_live': bonus_turn_kept_live,
+        'bonusTurnPassedEdge_live': bonus_turn_passed_live,
         'kukjin_pending': any('"pending":{"type":"kukjin"' in f for f in allrx),
         'choose_pending': any('"pending":{"type":"choose"' in f for f in allrx),
         'shake_pending': any('"pending":{"type":"shake"' in f for f in allrx),
@@ -915,6 +1119,7 @@ async def rules_hunt(b, args):
         flags_seen['bomb_client_demo'] = ('peong' in bdemo['sfx']) and ('poktan' in bdemo['spoke']) and any(('폭탄' in x) for x in bdemo['fx'])
     check('규칙 사냥: 폭탄(💣 배지·3장 동시 내기·4장 먹기·폭탄패 2장)', flags_seen['bombPlay_ev'] or flags_seen.get('bomb_client_demo') is True, flags_seen)
     check('규칙 사냥: 보너스 패(손패 사용 bonusPlay·덱 뒤집힘 bonusFlip·손패 보충 bonusSupply)', flags_seen['bonusPlay_ev'] and flags_seen['bonusFlip_ev'] and flags_seen['bonusSupply_ev'], flags_seen)
+    check('규칙 사냥: 보너스 패 내면 같은 좌석 turn 유지 + pending play 같은 좌석(실전 프레임)', flags_seen['bonusTurnKept_live'] or not flags_seen['bonusPlay_ev'], flags_seen)
     check('규칙 사냥: 손패 내기 slap matched(짝)/unmatched(퍽) 모두 전달', flags_seen['slapMatched_ev'] and flags_seen['slapPlain_ev'], flags_seen)
     check('규칙 사냥: 스톱 이벤트 전달(양쪽 스톱 음성)', flags_seen['stop_ev'], flags_seen)
     hunt_audio = await pgA.evaluate('JSON.stringify({ sfx: [...new Set(window.__api.Sound.sfxLog)], spoke: [...new Set(window.__api.Sound.spokeLog)] })')
