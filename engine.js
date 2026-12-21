@@ -500,7 +500,9 @@ function* flowRevealShake(room, seat, month) {
 /* 수거 애니메이션 타이밍:
    1) 손패를 바닥에 내면(slap) 짝이 있어도 바로 먹지 않고 바닥에 둔 채 대기(pending)
    2) 덱에서 패를 뒤집어(flip → flipLand) 3) 뻑이 아니면 그때 손패 짝 + 뒤집은 패 짝을 한꺼번에 수거(eat),
-   4) 뻑이 나면 대기하던 손패 짝도 수거하지 않고 바닥에 쌓여 남긴다 */
+   4) 뻑이 나면 대기하던 손패 짝도 수거하지 않고 바닥에 쌓여 남긴다
+   ※ 쪽 판정을 위해 방금 낸 손패(playedKey)를 뒤집기(ctx)로 넘긴다 — 바닥에 짝이 없어 pending 이 null 이어도
+     뒤집은 패가 방금 낸 손패와 같은 월이면 쪽이다. */
 function* flowResolvePlayedCard(room, seat, key) {
   const g = room.g;
   const c = card(key);
@@ -520,7 +522,7 @@ function* flowResolvePlayedCard(room, seat, key) {
   } else if (m.length >= 3) {
     pending = { keys: [key, ...m], normal: false, fromDouble: false, month: c.month, triple: true };
   }
-  yield* flowFlipDeckCard(room, seat, { pending });
+  yield* flowFlipDeckCard(room, seat, { pending, playedKey: key });
 }
 
 function* flowDoTake(room, seat, keys) {
@@ -580,7 +582,7 @@ function* flowCheckThreat(room, seat) {
 
 function* flowFlipDeckCard(room, seat, ctx) {
   const g = room.g;
-  const { pending = null } = ctx || {};
+  const { pending = null, playedKey = null } = ctx || {};
   let flipped = null;
   if (g.deck.length === 0) {
     // 뒤집을 패가 없으면(마지막 수) 대기 중이던 손패 짝을 지금 수거
@@ -612,37 +614,88 @@ function* flowFlipDeckCard(room, seat, ctx) {
     if (pending) yield* flowDoTake(room, seat, pending.keys);
     return;
   }
+  const fMonth = monthOf(flipped);
   const baseFloor = g.floor.filter(k => !(pending && pending.keys.includes(k)));
-  const fm = baseFloor.filter(k => !isBonusKey(k) && monthOf(k) === monthOf(flipped));
+  const fm = baseFloor.filter(k => !isBonusKey(k) && monthOf(k) === fMonth);
   g.floor.push(flipped); g.just = [flipped];
+
+  /* ---- 정식 맞고 룰: 쪽 · 뻑 · 따닥 판정 (총 2장 / 3장 / 4장) ----
+     - 쪽: 바닥에 같은 월 0장(짝 없음) + 내 손패 1장 + 뒤집기 같은 월 1장 = 2장 → 2장 수거 + 상대 피 1장
+     - 뻑: 바닥에 같은 월 1장 + 내 손패 1장 + 뒤집기 같은 월 1장 = 3장 → 모두 바닥에 남김(수거 불가) + 상대에게 피 1장
+     - 따닥: 바닥에 같은 월 2장 + 내 손패 1장 + 뒤집기 같은 월 1장 = 4장 → 모두 수거 + 상대 피 1장
+     쪽은 두 조건이 모두 맞을 때만 발동한다:
+       ① 손패를 냈을 때 바닥에 짝이 없었다(pending 없음 · playedKey 있음)
+       ② 뒤집은 패가 방금 낸 그 손패(playedKey)와 같은 월이다
+     손패로 바닥 패를 맞춘 뒤 뒤집기로 (다른 달이든 같은 달이든) 바닥 패를 또 맞춘 경우는 쪽이 아니다. */
+  const isJjok = !pending && !!playedKey && monthOf(playedKey) === fMonth;
+  const isBeokkFromPair = !!(pending && pending.normal && !pending.fromDouble && pending.month === fMonth);
+  const isTtadak = !!(pending && pending.normal && pending.fromDouble && pending.month === fMonth);
+  if (isJjok) {
+    // 쪽: 방금 낸 손패 + 뒤집은 패 2장을 모두 수거하고(마지막 턴에도 수거는 한다) 상대 피 1장은 마지막 턴이 아니면 가져온다
+    yield EV({ t: 'flipLand', slap: true, key: flipped });
+    yield SLEEP(360);
+    yield* flowDoTake(room, seat, [playedKey, flipped]);
+    yield* flowJjokBonus(room, seat);
+    return;
+  }
+  if (isBeokkFromPair) {
+    // 뻑(설사/싸기): 바닥 1장 + 손패 짝 + 뒤집은 패 = 3장 모두 바닥에 남는다(수거하지 않음). 뻑친 사람은 상대에게 피 1장을 준다.
+    g.just = pending.keys.concat([flipped]);
+    g.beokkBy[fMonth] = seat;
+    yield EV({ t: 'flipLand', slap: true, key: flipped });
+    yield SLEEP(360);
+    yield* flowBeokkPenalty(room, seat, fMonth, false);
+    return;
+  }
+  if (isTtadak) {
+    // 따닥: 바닥 2장 + 손패 짝 + 뒤집은 패 = 4장 모두 수거 + 상대 피 1장
+    yield EV({ t: 'flipLand', slap: true, key: flipped });
+    yield SLEEP(360);
+    yield* flowDoTake(room, seat, [...pending.keys, flipped, ...fm]);
+    yield* flowTtadakBonus(room, seat);
+    return;
+  }
+
   if (fm.length === 0) {
     yield EV({ t: 'flipLand', slap: false, key: flipped });
     yield SLEEP(140);
     // 뻑이 아니므로 대기 중이던 손패 짝을 이제 한꺼번에 수거
-    if (pending) yield* flowDoTake(room, seat, pending.keys);
+    if (pending) {
+      yield* flowDoTake(room, seat, pending.keys);
+      yield* flowTripleBeokkReward(room, seat, pending);
+    }
     return;
   }
   yield EV({ t: 'flipLand', slap: true, key: flipped });
   yield SLEEP(360);
   if (fm.length === 1) {
-    const isTtadak = !!(pending && pending.normal && pending.fromDouble && pending.month === monthOf(flipped));
+    // 일반 수거: (손패 짝) + 뒤집은 패 + 바닥의 같은 월 1장 — 두 쌍이어도 쪽·따닥이 아니므로 보너스 없음
     const takeKeys = [...(pending ? pending.keys : []), flipped, fm[0]];
     yield* flowDoTake(room, seat, takeKeys);   // 손패 짝 + 뒤집은 패 짝을 한꺼번에 수거
-    if (isTtadak) yield* flowTtadakBonus(room, seat);
-    else if (pending && pending.normal) yield* flowJjokBonus(room, seat);
+    yield* flowTripleBeokkReward(room, seat, pending);
   } else if (fm.length === 2) {
     // 뻑! → 대기 중이던 손패 짝도 수거되지 않고 바닥에 쌓여 남는다
     if (pending) g.just = pending.keys.slice();
-    g.beokkBy[monthOf(flipped)] = seat;
-    yield* flowBeokkPenalty(room, seat, monthOf(flipped), false);
+    g.beokkBy[fMonth] = seat;
+    yield* flowBeokkPenalty(room, seat, fMonth, false);
   } else {
-    const month = monthOf(flipped);
-    const self = g.beokkBy[month] === seat;
+    const self = g.beokkBy[fMonth] === seat;
     const takeKeys = [...(pending ? pending.keys : []), flipped, ...fm];
     yield* flowDoTake(room, seat, takeKeys);
-    delete g.beokkBy[month];
+    delete g.beokkBy[fMonth];
     if (self) yield* flowJappeok(room, seat); else yield* flowBeokkEat(room, seat);
   }
+}
+
+/* 뻑 패 3장이 바닥에 쌓인 월을 손패로 맞춰 4장을 먹은 경우(뻑 먹기/자뻑)의 피 이동 */
+function* flowTripleBeokkReward(room, seat, pending) {
+  if (!pending || !pending.triple) return;
+  const g = room.g;
+  const month = pending.month;
+  if (g.beokkBy[month] === undefined) return;
+  const self = g.beokkBy[month] === seat;
+  delete g.beokkBy[month];
+  if (self) yield* flowJappeok(room, seat); else yield* flowBeokkEat(room, seat);
 }
 
 function* flowBeokkPenalty(room, seat, month, quiet) {

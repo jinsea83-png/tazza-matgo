@@ -18,7 +18,20 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SHOTS = pathlib.Path(os.environ.get('SHOTS_DIR') or (ROOT.parent.parent / 'downloads' / 'gostop-simple-shots')); SHOTS.mkdir(parents=True, exist_ok=True)
 PORT = 3318
 BASE = f'http://localhost:{PORT}'
+CTRL_PORT = PORT + 1
 fails = []
+def ctrl_post(path, obj):
+    import http.client
+    c = http.client.HTTPConnection('127.0.0.1', CTRL_PORT, timeout=5)
+    try:
+        c.request('POST', path, body=json.dumps(obj), headers={'Content-Type': 'application/json'})
+        r = c.getresponse(); data = r.read().decode()
+        return json.loads(data)
+    except Exception as e:
+        return {'ok': False, 'error': str(e)}
+    finally:
+        try: c.close()
+        except Exception: pass
 def check(name, cond, extra=''):
     print(('PASS ' if cond else 'FAIL ') + name + ((' | ' + str(extra)[:400]) if extra != '' else ''), flush=True)
     if not cond: fails.append(name)
@@ -500,16 +513,281 @@ async def bonus_turn_verify(b):
     return out
 
 
+# ---------------- 정식 '쪽' 룰 실플레이 E2E (A 412×915 · B 1280×800) ----------------
+def _updates_since(rec, i0):
+    out = []
+    for f in rec['rx'][i0:]:
+        try: m = json.loads(f)
+        except Exception: continue
+        if m.get('type') == 'update': out.append(m)
+    return out
+
+def _flat_events(ups):
+    return [e for m in ups for e in (m.get('events') or [])]
+
+def _jjok_patch(hands0, hands1, floor, deck, eaten0, eaten1, **kw):
+    p = {'hands': [hands0, hands1], 'floor': floor, 'deck': deck, 'eaten': [eaten0, eaten1],
+         'goCount': [0, 0], 'lastGoScore': [None, None], 'mult': [1, 1], 'kukjinPi': [False, False],
+         'beokkBy': {}, 'threat': [{}, {}], 'drawn': None}
+    p.update(kw)
+    return p
+
+async def jjok_rules_verify(b):
+    """정식 맞고 '쪽' 룰 2브라우저 실플레이 검증(서버·클라이언트 실코드 · 상태만 결정적으로 세팅):
+     ① 쪽: 바닥 0장 + 손패 1장 + 뒤집기 같은 월 → 2장 수거 + 상대 피 1장(1피 우선) + 양쪽 '쪽!' 연출·음성(쪽·내놔) + 패 비공개
+     ② 회귀(라이브 버그): 손패로 바닥 1장(5월)을 맞춘 뒤 뒤집기로 다른 바닥 1장(9월)을 맞춤 → 2쌍(4장) 일반 수거, 쪽 아님·피 이동 없음
+     ③ 뻑: 바닥 1 + 손패 1 + 뒤집기 같은 월 = 3장 → 3장 바닥 잔류 + 상대에게 피 1장, 쪽 아님 · 이어서 상대가 4번째 패로 뻑 먹기
+     ④ 따닥: 바닥 2 + 손패 1 + 뒤집기 같은 월 = 4장 → 4장 수거 + 상대 피 1장, 쪽 아님
+     ⑤ 마지막 턴: 쪽 조건이어도 쪽·피 이동 없음(2장 수거만) → 라운드 종료
+     스크린샷 36~40 (412×915 · 1280×800), overflow 0, 콘솔 에러 0, WS 프레임 패 비공개 유지 검사."""
+    out = {}
+    ctxA, pgA, recA = await new_ctx(b, 412, 915, True, 1)
+    ctxB, pgB, recB = await new_ctx(b, 1280, 800, False, 1)
+    try:
+        await pgA.goto(BASE + '/'); await pgA.wait_for_timeout(400)
+        await pgA.fill('#mpName', '보라')
+        await pgA.click('#sbCreateBtn')
+        await pgA.wait_for_selector('#screen-room.active', timeout=5000); await pgA.wait_for_timeout(200)
+        code = (await pgA.evaluate(STATE))['roomCode']
+        await pgB.goto(BASE + '/?room=' + code); await pgB.wait_for_selector('#screen-room.active', timeout=6000); await pgB.wait_for_timeout(300)
+        await pgA.click('#roomBtns [data-act="room-start"]')
+        await pgA.wait_for_selector('#screen-matgo.active', timeout=6000); await pgB.wait_for_selector('#screen-matgo.active', timeout=6000)
+        await pgA.wait_for_timeout(500)
+
+        async def drained(pg, timeout=9.0):
+            t0 = time.time(); st = await pg.evaluate(STATE)
+            while time.time() - t0 < timeout:
+                st = await pg.evaluate(STATE)
+                if not st['draining']: return st
+                await pg.wait_for_timeout(25)
+            return st
+
+        async def wait_pending_play(seat, timeout=10.0):
+            t0 = time.time(); stA = stB = None
+            while time.time() - t0 < timeout:
+                stA = await drained(pgA); stB = await drained(pgB)
+                pa = stA.get('pending') or {}; pb = stB.get('pending') or {}
+                if pa.get('type') == 'play' and pa.get('seat') == seat and pb.get('type') == 'play' and pb.get('seat') == seat:
+                    return stA, stB
+                await pgA.wait_for_timeout(25)
+            return stA, stB
+
+        async def apply_patch(patch, tag=''):
+            r = ctrl_post('/patch', {'code': code, 'patch': patch})
+            check('쪽 E2E' + ((' ' + tag) if tag else '') + ': 결정적 상태 패치 push(ok)', r.get('ok') is True, r)
+            await pgA.wait_for_timeout(50)
+            await drained(pgA); await drained(pgB)
+            await pgA.wait_for_timeout(50)
+
+        async def reset_sound():
+            for pg in (pgA, pgB):
+                await pg.evaluate("() => { const S = window.__api.Sound; S.spokeLog.length = 0; S.sfxLog.length = 0; }")
+
+        async def sound_logs(pg):
+            return await pg.evaluate("() => ({ spoke: window.__api.Sound.spokeLog.slice(), sfx: window.__api.Sound.sfxLog.slice() })")
+
+        async def watch_fx(pg_click, key, badge, shots, expect_seat_after, timeout=12.0, choice_pg=None):
+            """카드를 클릭하고 양쪽 #fxLayer 배지(badge)가 뜨는 순간 각 페이지 스크린샷을 찍는다.
+            choice_pg 가 있으면 선택 팝업이 뜨는 순간 캡처 후 첫 선택지를 클릭한다."""
+            rx0 = {'A': len(recA['rx']), 'B': len(recB['rx'])}
+            await pg_click.click(f'#screen-matgo .hand-row .hcard[data-key="{key}"]', force=True)
+            seen = {'A': False, 'B': False}; choice_shot = False
+            t0 = time.time(); chosen = choice_pg is None; done = False
+            while time.time() - t0 < timeout:
+                sA_ = await pgA.evaluate(STATE); sB_ = await pgB.evaluate(STATE)
+                for tag, st, pg in (('A', sA_, pgA), ('B', sB_, pgB)):
+                    if (not seen[tag]) and any(badge in x for x in st.get('fxBadges', [])):
+                        await pg.wait_for_timeout(180)   # fxIn 애니메이션(0.32s, opacity 0→1)이 보이도록 잠시 후 촬영
+                        await pg.screenshot(path=str(SHOTS / shots[tag]))
+                        seen[tag] = True
+                if not chosen:
+                    if sA_.get('choice'):
+                        if not choice_shot:
+                            await pgA.screenshot(path=str(SHOTS / shots['choice']))
+                            choice_shot = True
+                        await pgA.click('#choiceLayer [data-act="choose"]')
+                        chosen = True
+                pa = sA_.get('pending') or {}; pb = sB_.get('pending') or {}
+                if chosen and (not sA_['draining']) and (not sB_['draining']) and pa.get('type') == pb.get('type') and pa.get('seat') == pb.get('seat') and ((pa.get('type') == 'play' and pa.get('seat') == expect_seat_after) or sA_.get('settle')):
+                    done = True
+                if done and seen['A'] and seen['B']: break
+                await pgA.wait_for_timeout(15)
+            return {'rx0': rx0, 'seen': seen, 'stA': await drained(pgA), 'stB': await drained(pgB), 'choice_shot': choice_shot}
+
+        # ---------- ① 쪽 (seat 0 · A가 냄) ----------
+        stA, stB = await wait_pending_play(0)
+        check('쪽 E2E ①: 시작 직후 선(seat 0) 차례 확보', (stA.get('pending') or {}).get('seat') == 0, {'pendingA': stA.get('pending')})
+        await apply_patch(_jjok_patch(['9:pi:1', '3:pi:1'], ['12:pi:1', '4:yeol'], ['5:pi:1', '6:pi:1', '7:pi:1'], ['9:pi:2', '10:pi:1', '11:pi:1', '12:yeol', '2:yeol', '3:yeol'], ['2:pi:1'], ['4:pi:1', '11:pi:2']), '①')
+        await reset_sound()
+        beforeA = await pgA.evaluate(STATE); beforeB = await pgB.evaluate(STATE)
+        w = await watch_fx(pgA, '9:pi:1', '쪽!', {'A': '36_jjok_A_412x915.png', 'B': '36_jjok_B_1280x800.png'}, 1)
+        stA, stB = w['stA'], w['stB']
+        upsA = _updates_since(recA, w['rx0']['A']); upsB = _updates_since(recB, w['rx0']['B'])
+        evA = _flat_events(upsA); evB = _flat_events(upsB)
+        namesA = [e.get('t') for e in evA if e.get('t') and e.get('t') != 'wait']
+        print('쪽 E2E ① events:', ','.join(namesA), flush=True)
+        evAf = [e for e in evA if e.get('t') and e.get('t') != 'wait']
+        slap1 = next((e for e in evAf if e.get('t') == 'slap'), {})
+        iEat = next((i for i, e in enumerate(evAf) if e.get('t') == 'eat'), -1)
+        iJjok = next((i for i, e in enumerate(evAf) if e.get('t') == 'jjok'), -1)
+        eat1 = evAf[iEat] if iEat >= 0 else {}
+        flip1 = next((e for e in evAf if e.get('t') == 'flip'), {})
+        check('쪽 E2E ①: 손패 slap matched=false(바닥에 9월 0장) → flip 9:pi:2 → eat 2장 → jjok → piMove steal 순서',
+              slap1.get('key') == '9:pi:1' and slap1.get('matched') is False and flip1.get('key') == '9:pi:2' and iEat >= 0 and iJjok > iEat and (iJjok + 1) < len(evAf) and evAf[iJjok + 1].get('t') == 'piMove' and evAf[iJjok + 1].get('moved') is True and evAf[iJjok + 1].get('kind') == 'steal',
+              {'slap': slap1, 'flip': flip1.get('key'), 'order': namesA})
+        check('쪽 E2E ①: eat 키 = 방금 낸 패 + 뒤집은 패 2장(9:pi:1·9:pi:2)', sorted(eat1.get('keys') or []) == ['9:pi:1', '9:pi:2'], eat1.get('keys'))
+        check('쪽 E2E ①: 양쪽 클라이언트 모두 jjok·eat·piMove 이벤트 수신', ('jjok' in [e.get('t') for e in evB]) and any(e.get('t') == 'eat' and sorted(e.get('keys') or []) == ['9:pi:1', '9:pi:2'] for e in evB), {'B': [e.get('t') for e in evB if e.get('t') != 'wait']})
+        check('쪽 E2E ①: 내 먹은 패 2장 수거 + 상대 피 1장(4:pi:1) 가져오기', all(k in stA['eatenKeys'][0] for k in ['9:pi:1', '9:pi:2', '4:pi:1', '2:pi:1']) and stA['eatenKeys'][1] == ['11:pi:2'], {'A': stA['eatenKeys'], 'B': stB['eatenKeys']})
+        check('쪽 E2E ①: 상대(B) 먹은 피 1장 감소(2장 → 1장)', len(beforeB['eatenKeys'][1]) == 2 and len(stB['eatenKeys'][1]) == 1, {'before': beforeB['eatenKeys'][1], 'after': stB['eatenKeys'][1]})
+        check('쪽 E2E ①: 턴이 상대(B)에게 넘어감 · 바닥에 9월 패 없음', (stA.get('pending') or {}).get('seat') == 1 and (stA.get('pending') or {}).get('type') == 'play' and not any(k.startswith('9:') for k in stA['floorKeys']), {'pending': stA.get('pending'), 'floor': stA['floorKeys']})
+        sA = await sound_logs(pgA); sB = await sound_logs(pgB)
+        check('쪽 E2E ①: 양쪽 화면 연출·음성 — \'쪽!\' 배지 + \'쪽\' 음성 + \'내놔\' 효과음', w['seen']['A'] and w['seen']['B'] and ('jjok' in sA['spoke']) and ('jjok' in sB['spoke']) and ('naenwa' in sA['sfx']) and ('naenwa' in sB['sfx']), {'seen': w['seen'], 'A': sA, 'B': sB})
+        await measure(pgA, '쪽 연출 A 412×915'); await measure(pgB, '쪽 연출 B 1280×800')
+        # 패 비공개: B 수신 프레임에 내 남은 손패(3:pi:1) 없음 · A 수신 프레임에 상대 손패(12:pi:1·4:yeol) 없음
+        braw = recB['rx'][w['rx0']['B']:]; araw = recA['rx'][w['rx0']['A']:]
+        leakB = [f[:120] for f in braw if '"3:pi:1"' in f]
+        leakA = [f[:120] for f in araw if ('"12:pi:1"' in f or '"4:yeol"' in f)]
+        check('쪽 E2E ①: 패 비공개 — 내 남은 손패 키가 상대(B) 수신 프레임에 0건', len(leakB) == 0, leakB[:2])
+        check('쪽 E2E ①: 패 비공개 — 상대 손패 키가 내(A) 수신 프레임에 0건', len(leakA) == 0, leakA[:2])
+        check('쪽 E2E ①: 상대 화면에는 내 손패 장수만(1장) · 상대 손패는 그대로 2장', stB['oppHandCount'] == 1 and sorted(stB['hand']) == sorted(['12:pi:1', '4:yeol']), {'oppHandCount': stB['oppHandCount'], 'Bhand': stB['hand']})
+        check('쪽 E2E ①: 구간 패 비공개 스캔(양쪽 수신 프레임)', not privacy_scan(recA['rx'], 0) and not privacy_scan(recB['rx'], 1), (privacy_scan(recA['rx'], 0)[:2], privacy_scan(recB['rx'], 1)[:2]))
+
+        # ---------- ② 회귀: 손패로 바닥 1장 맞춘 뒤 뒤집기로 다른 월 바닥 1장 맞춤 → 2쌍 일반 수거(쪽 아님) ----------
+        stA, stB = await wait_pending_play(1)
+        await apply_patch(_jjok_patch(['12:pi:1', '6:yeol'], ['5:yeol', '3:pi:1'], ['5:tti:g', '9:pi:1', '6:pi:1'], ['9:pi:2', '10:pi:1', '11:pi:1', '2:yeol'], ['4:pi:1'], ['2:pi:1']), '②')
+        await reset_sound()
+        rx0A = len(recA['rx']); rx0B = len(recB['rx'])
+        await pgB.click('#screen-matgo .hand-row .hcard[data-key="5:yeol"]', force=True)
+        saw_jjok_badge = False
+        t0 = time.time()
+        while time.time() - t0 < 9.0:
+            sA_ = await pgA.evaluate(STATE); sB_ = await pgB.evaluate(STATE)
+            if any('쪽!' in x for x in (sA_.get('fxBadges') or []) + (sB_.get('fxBadges') or [])): saw_jjok_badge = True
+            if (not sA_['draining']) and (not sB_['draining']) and (sA_.get('pending') or {}).get('seat') == 0 and (sA_.get('pending') or {}).get('type') == 'play':
+                break
+            await pgA.wait_for_timeout(25)
+        stA = await drained(pgA); stB = await drained(pgB)
+        evA = _flat_events(_updates_since(recA, rx0A)); evB = _flat_events(_updates_since(recB, rx0B))
+        namesA = [e.get('t') for e in evA if e.get('t') and e.get('t') != 'wait']
+        print('쪽 E2E ② (two-pair regression) events:', ','.join(namesA), flush=True)
+        eat2 = next((e for e in evA if e.get('t') == 'eat' and len(e.get('keys') or []) == 4), None)
+        check('쪽 E2E ② 회귀: 손패 5월 매칭(slap matched=true) + 뒤집기 9월 바닥 매칭 → 2쌍(4장) 일반 수거', eat2 is not None and all(k in eat2['keys'] for k in ['5:yeol', '5:tti:g', '9:pi:2', '9:pi:1']), {'eat': eat2 and eat2.get('keys'), 'names': namesA})
+        check('쪽 E2E ② 회귀: \'쪽\' 이벤트·연출·음성·피 이동 모두 없음', ('jjok' not in namesA) and ('jjok' not in [e.get('t') for e in evB]) and (not saw_jjok_badge) and not any(e.get('t') == 'piMove' for e in evA), {'names': namesA, 'badge': saw_jjok_badge})
+        sA = await sound_logs(pgA); sB = await sound_logs(pgB)
+        check('쪽 E2E ② 회귀: 양쪽 \'쪽\' 음성·\'내놔\' 효과음 미재생', ('jjok' not in sA['spoke']) and ('jjok' not in sB['spoke']) and ('naenwa' not in sA['sfx']) and ('naenwa' not in sB['sfx']), {'A': sA, 'B': sB})
+        check('쪽 E2E ② 회귀: 먹은 패 4장만 늘고 상대 피 변화 없음(4:pi:1 유지)', all(k in stB['eatenKeys'][1] for k in ['2:pi:1', '5:yeol', '5:tti:g', '9:pi:2', '9:pi:1']) and stA['eatenKeys'][0] == ['4:pi:1'], {'A': stA['eatenKeys'], 'B': stB['eatenKeys']})
+        await shot(pgA, '37_twopair_no_jjok_A_412x915.png', 120); await shot(pgB, '37_twopair_no_jjok_B_1280x800.png', 120)
+        await measure(pgA, '2쌍 일반 수거(쪽 아님) A 412×915'); await measure(pgB, '2쌍 일반 수거(쪽 아님) B 1280×800')
+
+        # ---------- ③ 뻑: 바닥 1 + 손패 1 + 뒤집기 같은 월 = 3장 → 뻑(3장 바닥 잔류 · 상대에게 피 1장) ----------
+        stA, stB = await wait_pending_play(0)
+        await apply_patch(_jjok_patch(['5:yeol', '3:pi:1'], ['12:pi:1', '8:yeol'], ['5:tti:g', '10:pi:1', '6:pi:1'], ['5:pi:1', '11:pi:1', '12:yeol', '2:yeol'], ['2:pi:1', '4:pi:1'], ['11:pi:2']), '③')
+        await reset_sound()
+        w = await watch_fx(pgA, '5:yeol', '뻑!', {'A': '38_bbeok_not_jjok_A_412x915.png', 'B': '38_bbeok_not_jjok_B_1280x800.png'}, 1)
+        stA, stB = w['stA'], w['stB']
+        evA = _flat_events(_updates_since(recA, w['rx0']['A'])); evB = _flat_events(_updates_since(recB, w['rx0']['B']))
+        namesA = [e.get('t') for e in evA if e.get('t') and e.get('t') != 'wait']
+        print('쪽 E2E ③ (bbeok) events:', ','.join(namesA), flush=True)
+        check('쪽 E2E ③ 뻑: bbeok 이벤트 + 3장 바닥 잔류 + 수거(eat) 없음 + 쪽 아님', any(e.get('t') == 'bbeok' and e.get('month') == 5 for e in evA) and ('eat' not in namesA) and ('jjok' not in namesA) and all(k in stA['floorKeys'] for k in ['5:yeol', '5:tti:g', '5:pi:1']) and len([k for k in stA['floorKeys'] if k.startswith('5:')]) == 3, {'names': namesA, 'floor': stA['floorKeys']})
+        check('쪽 E2E ③ 뻑: 뻑친 사람이 상대에게 피 1장(2:pi:1) 넘겨줌 · 양쪽 \'뻑!\' 연출·음성(뻑)', any(e.get('t') == 'piMove' and e.get('moved') is True and e.get('kind') == 'give' for e in evA) and stA['eatenKeys'][0] == ['4:pi:1'] and '2:pi:1' in stA['eatenKeys'][1] and w['seen']['A'] and w['seen']['B'], {'A': stA['eatenKeys'], 'B': stB['eatenKeys'], 'seen': w['seen']})
+        sA = await sound_logs(pgA); sB = await sound_logs(pgB)
+        check('쪽 E2E ③ 뻑: 양쪽 \'뻑\' 음성 + \'뿌직\' 효과음 · \'쪽\' 음성 없음', ('bbeok' in sA['spoke']) and ('bbeok' in sB['spoke']) and ('ppujik' in sA['sfx']) and ('ppujik' in sB['sfx']) and ('jjok' not in sA['spoke']) and ('jjok' not in sB['spoke']), {'A': sA, 'B': sB})
+        await measure(pgA, '뻑 연출 A 412×915'); await measure(pgB, '뻑 연출 B 1280×800')
+
+        # ---------- ③b 상대가 4번째 패를 내서 뻑 먹기(4장 수거 + 상대 피 1장) ----------
+        stA, stB = await wait_pending_play(1)
+        await apply_patch(_jjok_patch(['3:pi:1', '4:yeol'], ['5:pi:2', '12:pi:1'], stA['floorKeys'], ['11:pi:1', '12:yeol', '2:yeol'], ['4:pi:1'], ['11:pi:2', '2:pi:1'], beokkBy={'5': 0}), '③b')
+        await reset_sound()
+        rx0A = len(recA['rx']); rx0B = len(recB['rx'])
+        await pgB.click('#screen-matgo .hand-row .hcard[data-key="5:pi:2"]', force=True)
+        t0 = time.time()
+        while time.time() - t0 < 9.0:
+            sA_ = await drained(pgA); sB_ = await drained(pgB)
+            if (sA_.get('pending') or {}).get('seat') == 0 and (sA_.get('pending') or {}).get('type') == 'play' and (sB_.get('pending') or {}).get('seat') == 0: break
+            await pgA.wait_for_timeout(25)
+        stA = await drained(pgA); stB = await drained(pgB)
+        evA = _flat_events(_updates_since(recA, rx0A))
+        namesA = [e.get('t') for e in evA if e.get('t') and e.get('t') != 'wait']
+        print('쪽 E2E ③b (bbeok eat) events:', ','.join(namesA), flush=True)
+        eat3 = next((e for e in evA if e.get('t') == 'eat' and len(e.get('keys') or []) == 4), None)
+        check('쪽 E2E ③b 뻑 먹기: 4장 수거 + bbeokEat + 상대 피 1장 steal · 쪽 아님', eat3 is not None and all(k in eat3['keys'] for k in ['5:yeol', '5:tti:g', '5:pi:1', '5:pi:2']) and any(e.get('t') == 'bbeokEat' for e in evA) and any(e.get('t') == 'piMove' and e.get('moved') is True and e.get('kind') == 'steal' for e in evA) and ('jjok' not in namesA), {'names': namesA, 'eat': eat3 and eat3.get('keys')})
+        check('쪽 E2E ③b 뻑 먹기: 4장 먹은 쪽이 피 1장(4:pi:1) 획득 · 상대 피 0장', '4:pi:1' in stB['eatenKeys'][1] and stA['eatenKeys'][0] == [], {'A': stA['eatenKeys'], 'B': stB['eatenKeys']})
+        await shot(pgA, '38b_bbeok_eat_A_412x915.png', 120); await shot(pgB, '38b_bbeok_eat_B_1280x800.png', 120)
+
+        # ---------- ④ 따닥: 바닥 2 + 손패 1 + 뒤집기 같은 월 = 4장 → 4장 수거 + 피 1장 ----------
+        stA, stB = await wait_pending_play(0)
+        await apply_patch(_jjok_patch(['10:pi:2', '3:pi:1'], ['12:pi:1', '8:yeol'], ['10:pi:1', '10:yeol', '6:pi:1'], ['10:tti:c', '11:pi:1', '12:yeol', '2:yeol'], ['2:pi:1'], ['4:pi:1']), '④')
+        await reset_sound()
+        w = await watch_fx(pgA, '10:pi:2', '따닥!', {'A': '39_ttadak_not_jjok_A_412x915.png', 'B': '39_ttadak_not_jjok_B_1280x800.png', 'choice': '39a_ttadak_choice_A_412x915.png'}, 1, choice_pg=pgA)
+        stA, stB = w['stA'], w['stB']
+        evA = _flat_events(_updates_since(recA, w['rx0']['A'])); evB = _flat_events(_updates_since(recB, w['rx0']['B']))
+        namesA = [e.get('t') for e in evA if e.get('t') and e.get('t') != 'wait']
+        print('쪽 E2E ④ (ttadak) events:', ','.join(namesA), flush=True)
+        eat4 = next((e for e in evA if e.get('t') == 'eat' and len(e.get('keys') or []) == 4), None)
+        check('쪽 E2E ④ 따닥: 선택 팝업 캡처 + 4장 모두 수거 + ttadak + 피 1장 steal · 쪽/뻑 아님', w['choice_shot'] and eat4 is not None and all(k in eat4['keys'] for k in ['10:pi:2', '10:pi:1', '10:yeol', '10:tti:c']) and ('ttadak' in namesA) and ('jjok' not in namesA) and ('bbeok' not in namesA) and any(e.get('t') == 'piMove' and e.get('moved') is True and e.get('kind') == 'steal' for e in evA), {'names': namesA, 'eat': eat4 and eat4.get('keys')})
+        check('쪽 E2E ④ 따닥: 4장 + 상대 피 1장(4:pi:1) 획득 · 상대 피 0장 · 양쪽 \'따닥!\' 연출·음성', all(k in stA['eatenKeys'][0] for k in ['10:pi:2', '10:pi:1', '10:yeol', '10:tti:c', '4:pi:1']) and stB['eatenKeys'][1] == [] and w['seen']['A'] and w['seen']['B'], {'A': stA['eatenKeys'], 'B': stB['eatenKeys'], 'seen': w['seen']})
+        sA = await sound_logs(pgA); sB = await sound_logs(pgB)
+        check('쪽 E2E ④ 따닥: 양쪽 \'따닥\' 음성 + \'내놔\' 효과음 · \'쪽\' 음성 없음', ('ttadak' in sA['spoke']) and ('ttadak' in sB['spoke']) and ('naenwa' in sA['sfx']) and ('naenwa' in sB['sfx']) and ('jjok' not in sA['spoke']) and ('jjok' not in sB['spoke']), {'A': sA, 'B': sB})
+        await measure(pgA, '따닥 연출 A 412×915'); await measure(pgB, '따닥 연출 B 1280×800')
+
+        # ---------- ⑤ 마지막 턴: 쪽 조건이어도 쪽·피 이동 없음(2장 수거만) ----------
+        stA, stB = await wait_pending_play(1)
+        await apply_patch(_jjok_patch([], ['9:pi:1'], ['5:pi:1', '6:pi:1', '7:pi:1'], ['9:pi:2', '10:pi:1', '11:pi:1'], ['2:pi:1', '4:pi:1'], ['11:pi:2']), '⑤')
+        await reset_sound()
+        rx0A = len(recA['rx']); rx0B = len(recB['rx'])
+        await pgB.click('#screen-matgo .hand-row .hcard[data-key="9:pi:1"]', force=True)
+        saw_jjok_badge = False
+        t0 = time.time()
+        while time.time() - t0 < 12.0:
+            sA_ = await pgA.evaluate(STATE); sB_ = await pgB.evaluate(STATE)
+            if any('쪽!' in x for x in (sA_.get('fxBadges') or []) + (sB_.get('fxBadges') or [])): saw_jjok_badge = True
+            if (not sA_['draining']) and (not sB_['draining']) and sA_.get('settle') and sB_.get('settle'): break
+            await pgA.wait_for_timeout(25)
+        stA = await drained(pgA); stB = await drained(pgB)
+        await pgA.wait_for_timeout(200)
+        evA = _flat_events(_updates_since(recA, rx0A)); evB = _flat_events(_updates_since(recB, rx0B))
+        namesA = [e.get('t') for e in evA if e.get('t') and e.get('t') != 'wait']
+        print('쪽 E2E ⑤ (final turn jjok skip) events:', ','.join(namesA), flush=True)
+        eat5 = next((e for e in evA if e.get('t') == 'eat' and sorted(e.get('keys') or []) == ['9:pi:1', '9:pi:2']), None)
+        check('쪽 E2E ⑤ 마지막 턴: 쪽 조건(바닥 9월 0장 + 손패 9:pi:1 + 뒤집기 9:pi:2)이지만 jjok 이벤트 없음 · 피 이동 없음', eat5 is not None and ('jjok' not in namesA) and ('jjok' not in [e.get('t') for e in evB]) and not any(e.get('t') == 'piMove' and e.get('moved') for e in evA) and not saw_jjok_badge, {'names': namesA, 'badge': saw_jjok_badge})
+        check('쪽 E2E ⑤ 마지막 턴: 2장은 그대로 수거 · 상대 피 1장은 안 가져옴 · 라운드 종료', all(k in stB['eatenKeys'][1] for k in ['9:pi:1', '9:pi:2', '11:pi:2']) and stB['eatenKeys'][1].count('4:pi:1') == 0 and stA['eatenKeys'][0] == ['2:pi:1', '4:pi:1'] and stA.get('settle') and stB.get('settle'), {'A': stA['eatenKeys'], 'B': stB['eatenKeys'], 'settle': stA.get('settle'), 'result': stA.get('settleResult')})
+        sA = await sound_logs(pgA); sB = await sound_logs(pgB)
+        check('쪽 E2E ⑤ 마지막 턴: 양쪽 \'쪽\' 음성·\'내놔\' 효과음 미재생', ('jjok' not in sA['spoke']) and ('jjok' not in sB['spoke']) and ('naenwa' not in sA['sfx']) and ('naenwa' not in sB['sfx']), {'A': sA, 'B': sB})
+        await shot(pgA, '40_jjok_skip_final_turn_A_412x915.png', 150); await shot(pgB, '40_jjok_skip_final_turn_B_1280x800.png', 150)
+        await measure(pgA, '마지막 턴 쪽 미발동 A 412×915'); await measure(pgB, '마지막 턴 쪽 미발동 B 1280×800')
+
+        eA = privacy_scan(recA['rx'], 0); eB = privacy_scan(recB['rx'], 1)
+        check('쪽 E2E: 전 구간 패 비공개 유지(양쪽 수신 프레임)', not eA and not eB, (eA[:2], eB[:2]))
+        errs = [e for e in (recA['errs'] + recB['errs']) if 'favicon' not in e]
+        check('쪽 E2E: 콘솔·페이지 에러 0', len(errs) == 0, errs[:4])
+    finally:
+        await ctxA.close(); await ctxB.close()
+    return out
+
+
 async def main():
-    ap = argparse.ArgumentParser(); ap.add_argument('--speed', type=float, default=1.0); ap.add_argument('--hunt', type=int, default=12); ap.add_argument('--only-hunt', action='store_true')
+    ap = argparse.ArgumentParser(); ap.add_argument('--speed', type=float, default=1.0); ap.add_argument('--hunt', type=int, default=12); ap.add_argument('--only-hunt', action='store_true'); ap.add_argument('--only-jjok', action='store_true')
     args = ap.parse_args()
     env = dict(os.environ); env['PORT'] = str(PORT); env['PATH'] = '/workspace/work/node-v20.18.1-linux-x64/bin:' + env.get('PATH', '')
-    srv = subprocess.Popen(['node', 'server.js'], cwd=str(ROOT), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    await asyncio.sleep(1.3)
+    _srvlog = open(str(ROOT / 'e2e_server_run.log'), 'w')
+    srv = subprocess.Popen(['node', 'tools/e2e_server.js'], cwd=str(ROOT), env=env, stdout=_srvlog, stderr=subprocess.STDOUT)
+    await asyncio.sleep(1.0)
     try:
         import http.client
-        _c = http.client.HTTPConnection('127.0.0.1', PORT, timeout=5); _c.request('GET', '/api/health'); _r = _c.getresponse(); h = json.loads(_r.read().decode()); _c.close()
-        check('/api/health { ok: true }', h == {'ok': True}, h)
+        h = None; last_err = None
+        for _ in range(48):
+            if srv.poll() is not None:
+                last_err = 'server exited code ' + str(srv.returncode); break
+            try:
+                _c = http.client.HTTPConnection('127.0.0.1', PORT, timeout=2); _c.request('GET', '/api/health'); _r = _c.getresponse(); h = json.loads(_r.read().decode()); _c.close(); break
+            except Exception as e:
+                last_err = repr(e); await asyncio.sleep(0.25)
+        check('/api/health { ok: true }', h == {'ok': True}, h if h is not None else last_err)
+        if h != {'ok': True}:
+            try:
+                _srvlog.flush(); print('SERVER LOG:', open(str(ROOT / 'e2e_server_run.log')).read()[-1500:], flush=True)
+            except Exception: pass
+            srv.terminate(); sys.exit(1)
         async with async_playwright() as p:
             b = await p.chromium.launch(args=['--no-sandbox', '--autoplay-policy=no-user-gesture-required'])
             if args.only_hunt:
@@ -517,6 +795,12 @@ async def main():
                 await b.close()
                 srv.terminate()
                 print('\n==== HUNT RESULT:', 'ALL PASS' if not fails else ('FAIL ' + str(len(fails)) + ': ' + ', '.join(fails)), flush=True)
+                sys.exit(0 if not fails else 1)
+            if args.only_jjok:
+                await jjok_rules_verify(b)
+                await b.close()
+                srv.terminate()
+                print('\n==== JJOK RESULT:', 'ALL PASS' if not fails else ('FAIL ' + str(len(fails)) + ': ' + ', '.join(fails)), flush=True)
                 sys.exit(0 if not fails else 1)
 
             # ================= A. 모바일 412×915 방장 — 초간단 로비 =================
@@ -934,6 +1218,9 @@ async def main():
             # ================= M. 보너스 패 턴 유지 실플레이 검증(A 412×915 · B 1280×800) =================
             await bonus_turn_verify(b)
 
+            # ================= N. 정식 '쪽' 룰 실플레이 검증(A 412×915 · B 1280×800 · 36~40 스크린샷) =================
+            await jjok_rules_verify(b)
+
             # ================= L. 규칙 사냥(빠른 배속): 흔들기·폭탄·쪽/뻑·선택·국진·고/스톱·정산·재대결 =================
             if args.hunt > 0:
                 await rules_hunt(b, args)
@@ -1059,6 +1346,28 @@ async def rules_hunt(b, args):
         if eA or eB:
             check('규칙사냥 누적 프레임 패 비공개', False, (eA[:2], eB[:2])); break
     allrx = recA['rx'] + recB['rx']
+    # 정식 쪽 룰 실전 프레임 검증:
+    #  - jjok 이벤트가 있는 update 는 손패 slap matched=false + 같은 월 2장 eat 이어야 한다
+    #  - 손패로 바닥 패를 맞춘 수(slap matched=true)에는 jjok 이벤트가 절대 없어야 한다 (라이브 오발동 회귀)
+    jjok_updates = 0; jjok_bad = []; jjok_with_matched_slap = 0; matched_slap_updates = 0
+    for f in allrx:
+        if ('"t":"jjok"' not in f) and ('"t":"slap"' not in f): continue
+        try: m = json.loads(f)
+        except Exception: continue
+        if m.get('type') != 'update': continue
+        evs = m.get('events') or []
+        tset = [e.get('t') for e in evs]
+        slaps = [e for e in evs if e.get('t') == 'slap']
+        has_jjok = 'jjok' in tset
+        if any(sl.get('matched') is True for sl in slaps): matched_slap_updates += 1
+        if not has_jjok: continue
+        jjok_updates += 1
+        slap_ok = bool(slaps) and slaps[0].get('matched') is False
+        eats = [e for e in evs if e.get('t') == 'eat']
+        eat_ok = any(len(e.get('keys') or []) == 2 and len({str(k).split(':')[0] for k in (e.get('keys') or [])}) == 1 and not any(str(k).startswith('bonus:') for k in (e.get('keys') or [])) for e in eats)
+        if any(sl.get('matched') is True for sl in slaps): jjok_with_matched_slap += 1
+        if not (slap_ok and eat_ok): jjok_bad.append({'names': tset, 'eats': [e.get('keys') for e in eats], 'slap': slaps[:1]})
+    print('HUNT jjok frame audit: jjok_updates', jjok_updates, 'bad', len(jjok_bad), 'jjok_with_matched_slap', jjok_with_matched_slap, 'matched_slap_updates', matched_slap_updates, flush=True)
     def has(sub): return any(sub in f for f in allrx)
     # 실전 프레임에서 보너스 패 턴 유지 확인: bonusPlay 이벤트 뒤 같은 좌석 turn 이벤트 + pending play 같은 좌석
     bonus_turn_kept_live = False
@@ -1121,6 +1430,7 @@ async def rules_hunt(b, args):
     check('규칙 사냥: 보너스 패(손패 사용 bonusPlay·덱 뒤집힘 bonusFlip·손패 보충 bonusSupply)', flags_seen['bonusPlay_ev'] and flags_seen['bonusFlip_ev'] and flags_seen['bonusSupply_ev'], flags_seen)
     check('규칙 사냥: 보너스 패 내면 같은 좌석 turn 유지 + pending play 같은 좌석(실전 프레임)', flags_seen['bonusTurnKept_live'] or not flags_seen['bonusPlay_ev'], flags_seen)
     check('규칙 사냥: 손패 내기 slap matched(짝)/unmatched(퍽) 모두 전달', flags_seen['slapMatched_ev'] and flags_seen['slapPlain_ev'], flags_seen)
+    check('규칙 사냥: 실전 프레임 쪽 룰 정합(쪽은 slap matched=false·같은 월 2장 eat일 때만, 손패 매칭 수에는 쪽 없음)', jjok_with_matched_slap == 0 and len(jjok_bad) == 0, {'jjok_updates': jjok_updates, 'wrong': jjok_with_matched_slap, 'bad': jjok_bad[:2], 'matched_slap_updates': matched_slap_updates})
     check('규칙 사냥: 스톱 이벤트 전달(양쪽 스톱 음성)', flags_seen['stop_ev'], flags_seen)
     hunt_audio = await pgA.evaluate('JSON.stringify({ sfx: [...new Set(window.__api.Sound.sfxLog)], spoke: [...new Set(window.__api.Sound.spokeLog)] })')
     print('HUNT audio log:', hunt_audio, flush=True)

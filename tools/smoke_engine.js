@@ -178,6 +178,10 @@ function playOneRound(room, maxActions = 4000) {
     const iSlap = firstIdx('slap'), iFlip = firstIdx('flip'), iEat = firstIdx('eat');
     if (iSlap >= 0 && iFlip >= 0) assert(iSlap < iFlip, 'slap must come before flip');
     if (iFlip >= 0 && iEat >= 0) assert(iFlip < iEat, 'flip must come before eat (deferred collection)');
+    // 쪽 불변식(정식 룰): 손패로 바닥 패를 맞춘 수(slap matched=true)에는 쪽이 절대 발동하지 않는다
+    if (iSlap >= 0 && evs[iSlap].matched === true) {
+      assert(!evs.some(e => e.t === 'jjok'), 'jjok must not fire when the played hand card matched a floor card: ' + JSON.stringify(action));
+    }
     for (const e of evs) {
       if (e.t === 'bonusPlay') stats.bonusPlays++;
       if (e.t === 'bonusFlip') stats.bonusFlips++;
@@ -204,8 +208,22 @@ function playOneRound(room, maxActions = 4000) {
         const sn = e.snap || {};
         const anyHand = (sn.hands || []).some(h => h.some(k => !engine.isBombPassKey(k)));
         assert(anyHand, 'jjok must not be awarded on the final turn');
+        // 정식 쪽 불변식: ① 이 수의 손패 slap 은 matched=false(바닥에 같은 월 0장) ② 방금 수거된 2장(just)이 같은 월의 패여야 한다
+        const sl = evs.find(x => x.t === 'slap');
+        if (sl) assert.strictEqual(sl.matched, false, 'jjok requires the played hand card to have no floor match');
+        const just = sn.just || [];
+        assert.strictEqual(just.length, 2, 'jjok collects exactly 2 cards: ' + JSON.stringify(just));
+        assert(engine.monthOf(just[0]) >= 1 && engine.monthOf(just[0]) === engine.monthOf(just[1]), 'jjok pair must be the same (non-bonus) month: ' + JSON.stringify(just));
       }
-      if (e.t === 'ttadak') stats.ttadak++;
+      if (e.t === 'ttadak') {
+        stats.ttadak++;
+        const sn = e.snap || {};
+        const just = sn.just || [];
+        assert.strictEqual(just.length, 4, 'ttadak collects exactly 4 cards: ' + JSON.stringify(just));
+        assert(engine.monthOf(just[0]) >= 1 && just.every(k => engine.monthOf(k) === engine.monthOf(just[0])), 'ttadak 4 cards must be the same month: ' + JSON.stringify(just));
+        const sl = evs.find(x => x.t === 'slap');
+        if (sl) assert.strictEqual(sl.matched, true, 'ttadak requires the played hand card to match the floor');
+      }
       if (e.t === 'sseul') stats.sseul++;
     }
     stats.maxSteps = Math.max(stats.maxSteps, actions);
@@ -276,6 +294,7 @@ function main() {
   assert(stats.bonusTurnKept > 0, 'bonus play turn-kept path exercised: ' + JSON.stringify(stats));
   assert(stats.bonusPrivacyChecks > 0, 'bonus supply privacy checks exercised: ' + JSON.stringify(stats));
   assert(stats.threats > 0, 'threat (비상 경고) event exercised: ' + JSON.stringify(stats));
+  assert(stats.jjok > 0, 'jjok (쪽) event exercised with invariants: ' + JSON.stringify(stats));
   console.log('SMOKE OK', stats);
   // 프라이버시 단언: 상대 손패가 redact 결과에 없음
   const room = mkRoom(); engine.startGame(room);

@@ -31,6 +31,17 @@
 
 내부 구조: 이벤트를 `events`로 모아 1단계와 같은 타이밍·사운드로 재생합니다.
 
+### v5 쪽(쪽치기) 룰 정식 재적용 · 오발동 수정
+- **정식 쪽 발동 조건(두 조건 모두 충족)**: ① 손패를 냈을 때 바닥에 같은 월이 0장(짝 없음) ② 이어서 더미에서 뒤집은 패가 **방금 낸 그 손패와 같은 월**. → 2장 모두 수거 + 상대 피 1장 가져오기(1피 우선, 없으면 쌍피·보너스 중 피 값이 낮은 1장, 상대 피가 없으면 0장).
+  - 기존에는 바닥 짝이 없어 대기(pending)가 `null`인 경로에서 쪽 판정 자체가 누락되어 있었다(2장만 수거, 쪽 이벤트·피 뺏기 없음). 방금 낸 손패(`playedKey`)를 뒤집기 처리로 넘겨 판정하도록 수정.
+  - 동시에 기존에는 **손패로 바닥 패를 맞춘 뒤 뒤집기로 다른 월의 바닥 패를 맞춘 경우(2쌍 수거)**에도 쪽이 잘못 발동하던 라이브 버그가 있었다. 이제 쪽은 `pending === null && playedKey.month === flipped.month`일 때만 발동하고, 두 쌍 수거는 보너스 없는 일반 수거로 처리된다.
+- **뻑·따닥과의 구분(총 장수 기준)**:
+  - 바닥 같은 월 0장 + 손패 1장 + 뒤집기 같은 월 1장(총 2장) → **쪽**(2장 수거 + 상대 피 1장)
+  - 바닥 같은 월 1장 + 손패 1장 + 뒤집기 같은 월 1장(총 3장) → **뻑**(3장 모두 바닥에 남김 · 뻑친 사람이 상대에게 피 1장). 이후 그 월 4번째 패를 손패로 내거나 뒤집어 4장을 먹으면 **뻑 먹기**(상대 피 1장 뺏기) / 자기 뻑을 자기가 먹으면 **자뻑**(상대에게 피 1장).
+  - 바닥 같은 월 2장 + 손패 1장 + 뒤집기 같은 월 1장(총 4장) → **따닥**(4장 모두 수거 + 상대 피 1장)
+- **예외 처리**: 마지막 턴(양쪽 손패 소진 후 마지막 수, `willBeFinalTurn`)에는 쪽·쓸 미발동(2장 수거는 그대로). 보너스 패로 턴을 유지한 뒤 이어지는 일반 패 턴에서도 쪽이 정상 판정되고, 폭탄 패(💣 뒤집기 전용)로 뒤집은 패가 바닥 1장과 맞아도 쪽이 아니다.
+- **연출·음성**: 쪽 발동 시 양쪽 클라이언트 모두 `쪽!` 배지(`fxShout`) · `쪽` 음성(`Sound.speak('jjok')`) · `내놔` 효과음(`piMove` steal → `Sound.sfxNaenwa()`)이 재생된다. 도움말의 쪽·따닥·뻑·쓸 설명도 정식 룰에 맞게 갱신.
+
 ---
 
 ## 1. 구성
@@ -39,13 +50,14 @@
 gostop-multi-simple/
 ├─ package.json          # express + ws, "start": "node server.js", "test": 엔진 스모크·경계
 ├─ package-lock.json
-├─ render.yaml           # Render Blueprint (name: tazza-matgo · healthCheckPath: /api/health)
+├─ render.yaml           # Render Blueprint (name: tazza-matgo-simple · healthCheckPath: /api/health)
 ├─ server.js             # HTTP(정적 파일·/api/health·/api/room/:code) + WebSocket(/ws) 방·대전 관리
 ├─ engine.js             # 서버 권한형 2인 맞고 엔진 (셔플·턴·폭탄·흔들기·고/스톱·국진·정산·나가리…)
 ├─ tools/
-│   ├─ smoke_engine.js   # 엔진 스모크(수십 판 무작위 진행 · 51장 보존 · 피 합계 · 패 비공개 검사)
-│   ├─ edge_engine.js    # 규칙 경계(폭탄·나가리·판 소진 승리·고/스톱·국진 + 수거 타이밍·보너스 패·마지막 턴·비상 경고)
-│   └─ e2e_simple.py     # 2브라우저 실플레이 E2E(412×915 중심 + 1280×800) + 규칙 사냥
+│   ├─ smoke_engine.js   # 엔진 스모크(수십 판 무작위 진행 · 51장 보존 · 피 합계 · 패 비공개 · 쪽/따닥 불변식 검사)
+│   ├─ edge_engine.js    # 규칙 경계(폭탄·나가리·판 소진 승리·고/스톱·국진 + 수거 타이밍·보너스 패·마지막 턴·비상 경고·쪽/뻑/따닥 구분)
+│   ├─ e2e_simple.py     # 2브라우저 실플레이 E2E(412×915 중심 + 1280×800) + 규칙 사냥 + 쪽 룰 결정적 검증(36~40)
+│   └─ e2e_server.js     # E2E 전용 서버 래퍼(실제 server.js + 로컬 제어 포트로 결정적 상태 세팅 · 배포에는 미사용)
 └─ public/
    ├─ index.html         # 초간단 로비 · 대기실 · 대국 화면
    ├─ css/style.css      # 인게임 본체 스타일 (기존 2단계 그대로)
@@ -78,7 +90,7 @@ npm start            # http://localhost:3000  (PORT 환경변수로 변경 가�
 ### 방법 A. Blueprint (`render.yaml`) 자동 설정
 1. 이 폴더를 그대로 GitHub 저장소에 push
 2. Render → **New → Blueprint** → 저장소 선택 → `render.yaml` 자동 인식 → **Apply**
-   (`name: tazza-matgo`, `runtime: node`, `buildCommand: npm install`, `startCommand: npm start`, `healthCheckPath: /api/health`, `plan: free`)
+   (`name: tazza-matgo-simple`, `runtime: node`, `buildCommand: npm install`, `startCommand: npm start`, `healthCheckPath: /api/health`, `plan: free`)
 
 ### 방법 B. 수동 Web Service
 1. Render → **New → Web Service** → GitHub 저장소 연결 (Root Directory: 저장소 루트)
@@ -126,10 +138,14 @@ npm start            # http://localhost:3000  (PORT 환경변수로 변경 가�
 
 ```bash
 npm test                      # node tools/smoke_engine.js && node tools/edge_engine.js
-node tools/edge_engine.js     # 폭탄·나가리·판 소진 승리·고/스톱·국진 전환 + 수거 타이밍·보너스 패·마지막 턴 예외·비상 경고 경계
+node tools/edge_engine.js     # 폭탄·나가리·판 소진 승리·고/스톱·국진 전환 + 수거 타이밍·보너스 패·마지막 턴 예외·비상 경고 경계 + 쪽/뻑/따닥 구분(9b~9k)
 ```
 
-실브라우저 2인 E2E(Playwright, 플레이어 A·B 동시 접속)는 `tools/e2e_simple.py`:
+- **쪽 룰 전용 테스트**: `tools/edge_engine.js` 9b~9k — 바닥 0장 쪽(2장 수거·상대 피 1장·스냅샷 패 비공개), 마지막 손패 턴/덱 마지막 장 마지막 턴 쪽 미발동, 따닥(4장·피 1장), 뻑(3장 잔류·피 1장 넘김)과 뻑 먹기, **손패 매칭 + 다른 월 뒤집기 = 2쌍 일반 수거(쪽 아님) 회귀**, 상대 피 없음(0장)·쌍피/보너스 처리, 보너스 패 턴 유지 후 쪽, 폭탄 패 뒤집기에서 쪽 아님.
+- `tools/smoke_engine.js`는 무작위 진행 중 모든 `jjok` 이벤트가 (i) `slap matched=false` (ii) 같은 월 2장 `eat` 뒤에만 나오는지, 손패로 바닥 패를 맞춘 수(`slap matched=true`)에는 `jjok`이 절대 없는지, 모든 `ttadak`이 같은 월 4장인지 매번 검사합니다.
+- `tools/e2e_simple.py --only-jjok`: 2브라우저 실플레이 결정적 쪽 검증(`jjok_rules_verify`) — ① 쪽(2장 수거·상대 피 1장·양쪽 `쪽!` 배지/음성/내놔·패 비공개) ② 2쌍 일반 수거 회귀(쪽 아님) ③ 뻑(3장 잔류·피 넘김)과 뻑 먹기 ④ 따닥(선택 팝업·4장·피 1장) ⑤ 마지막 턴 쪽 미발동. 스크린샷 `36_jjok_*`, `37_twopair_no_jjok_*`, `38_bbeok_not_jjok_*`, `38b_bbeok_eat_*`, `39a_ttadak_choice_*`, `39_ttadak_not_jjok_*`, `40_jjok_skip_final_turn_*`(412×915 · 1280×800, overflow 0).
+
+실브라우저 2인 E2E(Playwright, 플레이어 A·B 동시 접속)는 `tools/e2e_simple.py`(E2E 전용 래퍼 `tools/e2e_server.js`로 실제 `server.js`를 띄움):
 초간단 로비(모드 선택·캐릭터 카드·판돈 선택·아이템 토글 없음 · 히어로 화투패 2장 · 보유 판돈 표시) → 이름 저장·기본값 → 방 만들기 → 대기실 큰 초대 링크 복사 →
 `?room=XXXX` 초대 링크 자동 입장 → 손님 자동 준비 → 큰 [▶ 게임 시작] → 대국(점당 100냥 · 각자 보유 판돈 · 뒷패보기/흔들기/폭탄/국진/고·스톱/정산) →
 정산 후 localStorage money 자동 저장 → 코드 직접 입장 · 서로 다른 보유 판돈 · 실제 올인 한도 정산(패자 0냥) → 오링 로비 무료 충전(하루 3회 공통 횟수) →

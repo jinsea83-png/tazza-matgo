@@ -850,13 +850,14 @@ async function resolvePlayedCard(seat, card, ctx = {}) {
     if (!chosen || tk !== G.token) return false;
     pending = { cards: [card, chosen], normal: true, fromDouble: true, month: card.month };
   } else if (m.length >= 3) pending = { cards: [card, ...m], normal: false, fromDouble: false, month: card.month };
-  await flipDeckCard(seat, { pending });
+  await flipDeckCard(seat, { pending, playedKey: card.key });
   if (tk !== G.token) return false;
   return true;
 }
 async function flipDeckCard(seat, ctx = {}) {
   const tk = G.token;
   const pending = ctx.pending || null;
+  const playedKey = ctx.playedKey || null;
   let flipped = null;
   if (G.deck.length === 0) {
     G.turnIsFinal = localWillBeFinal();
@@ -884,20 +885,53 @@ async function flipDeckCard(seat, ctx = {}) {
   const baseFloor = G.floor.filter(c => !pendKeys.includes(c.key));
   const fm = baseFloor.filter(c => !c.bonus && c.month === flipped.month);
   G.floor.push(flipped); G.just.add(flipped.key);
+  /* 정식 맞고 룰(engine.js와 동일): 쪽 · 뻑 · 따닥
+     쪽 = 바닥에 같은 월 0장(짝 없음) + 손패 1장 + 뒤집기 같은 월 1장 (2장 수거 + 상대 피 1장 · 마지막 턴 예외)
+     손패로 바닥 패를 맞춘 뒤 뒤집기로 다른 바닥 패를 맞춘 경우(두 쌍 수거)는 쪽이 아니다. */
+  const playedCard = playedKey ? (CARD_BY_KEY[playedKey] || null) : null;
+  const isJjok = !pending && !!playedCard && playedCard.month === flipped.month;
+  const isBeokkFromPair = !!(pending && pending.normal && !pending.fromDouble && pending.month === flipped.month);
+  const isTtadak = !!(pending && pending.normal && pending.fromDouble && pending.month === flipped.month);
+  if (isJjok) {
+    render(); Sound.sfxSlap(); await sleep(360);
+    if (tk !== G.token) return;
+    await doTake(seat, [playedCard, flipped]);
+    if (tk !== G.token) return;
+    await jjokBonus(seat);
+    return;
+  }
+  if (isBeokkFromPair) {
+    pending.cards.forEach(c => G.just.add(c.key));
+    G.beokkBy[flipped.month] = seat;
+    render(); Sound.sfxSlap(); await sleep(360);
+    if (tk !== G.token) return;
+    await beokkPenalty(seat, flipped.month);
+    return;
+  }
+  if (isTtadak) {
+    render(); Sound.sfxSlap(); await sleep(360);
+    if (tk !== G.token) return;
+    await doTake(seat, [...pending.cards, flipped, ...fm]);
+    if (tk !== G.token) return;
+    await ttadakBonus(seat);
+    return;
+  }
   if (fm.length === 0) {
     render(); await sleep(140);
-    if (pending && tk === G.token) await doTake(seat, pending.cards);
+    if (pending && tk === G.token) {
+      await doTake(seat, pending.cards);
+      if (tk !== G.token) return;
+      await tripleBeokkReward(seat, pending);
+    }
     return;
   }
   render(); Sound.sfxSlap(); await sleep(360);
   if (tk !== G.token) return;
   if (fm.length === 1) {
-    const isTtadak = !!(pending && pending.normal && pending.fromDouble && pending.month === flipped.month);
     const keys = [...(pending ? pending.cards : []), flipped, fm[0]];
     await doTake(seat, keys);
     if (tk !== G.token) return;
-    if (isTtadak) await ttadakBonus(seat);
-    else if (pending && pending.normal) await jjokBonus(seat);
+    await tripleBeokkReward(seat, pending);
   } else if (fm.length === 2) {
     // 뻑: 대기하던 손패 짝도 수거되지 않고 바닥에 남는다
     if (pending) pending.cards.forEach(c => G.just.add(c.key));
@@ -912,6 +946,15 @@ async function flipDeckCard(seat, ctx = {}) {
     delete G.beokkBy[flipped.month];
     if (self) await jappeok(seat); else await beokkEat(seat);
   }
+}
+/* 뻑 패 3장이 쌓인 월을 손패로 맞춰 4장을 먹은 경우(뻑 먹기/자뻑)의 피 이동 */
+async function tripleBeokkReward(seat, pending) {
+  if (!pending || !pending.triple) return;
+  const month = pending.month;
+  if (G.beokkBy[month] === undefined) return;
+  const self = G.beokkBy[month] === seat;
+  delete G.beokkBy[month];
+  if (self) await jappeok(seat); else await beokkEat(seat);
 }
 async function beokkPenalty(seat, month, quiet = false) {
   ev('bbeok', { month, quiet });
@@ -1717,7 +1760,7 @@ function openHelp() {
             <div class="help-rule"><b>💣 폭탄</b> — 손패 같은 월 3장+바닥 1장이면 그 3장에 <em>💣 폭탄</em> 표시 · 내 턴에 그 월 <em>어느 패든 누르면 자동 발동</em> (4장 먹기 · <em>×2배 · 상대 피 1장</em> 뺏기 · <em>폭탄패 2장</em> 지급 — 내 턴에 눌러 바닥 없이 더미 1장만 뒤집기)</div>
             <div class="help-rule"><b>생존 점</b> — <i class="surv-dot inline yellow"></i>노란 점(미소모) · <i class="surv-dot inline gray"></i>회색 점(2장 이상 먹힘)</div>
             <div class="help-rule"><b>흔들기 · 뻑 · 총통</b> — 흔들기: 바닥에 없는 월 3장을 손에 들면 3장에 <em>흔들기</em> 표시 · 내 턴에 그 패를 누르면 <em>“N월 패 3장을 흔드시겠습니까?”</em> 팝업 → <em>흔들기 ×2배</em>(3장 공개 후 1장 내기) 또는 그냥 1장 내기 · 뻑: 같은 월 3장(내면 피 1장) · 총통 즉시 승리</div>
-            <div class="help-rule"><b>쪽 · 따닥 · 쓸</b> — 각각 <em>피 1장</em> 더 뺏기 · <em>마지막 턴</em>에는 쪽·쓸 없음</div>
+            <div class="help-rule"><b>쪽 · 따닥 · 뻑 · 쓸</b> — <em>쪽</em>: 바닥에 그 달 패가 없을 때 낸 패와 뒤집은 패가 같은 달이면 2장 먹고 <em>상대 피 1장</em> 뺏기 · <em>따닥</em>: 바닥 2장+손패+뒤집은 패가 같은 달이면 4장 먹고 <em>피 1장</em> · <em>뻑</em>: 바닥 1장에 손패를 맞춘 뒤 뒤집은 패도 같은 달이면 3장이 바닥에 남고 상대에게 <em>피 1장</em> · <em>쓸</em>: 바닥을 모두 비우면 <em>피 1장</em> · <em>마지막 턴</em>에는 쪽·쓸 없음</div>
             <div class="help-rule"><b>보너스 패</b> — 보너스 쌍피 2장(각 2피)·보너스 3피 1장(3피) · 내면 즉시 내 피 + 상대 <em>피 1장</em>(1피 우선) + 더미 맨 위에서 <em>1장 보충</em>(비공개) → <em>내 차례 유지</em>(보충한 패가 다시 보너스 패여도 계속 내 차례에 내기) · 뒤집으면 즉시 먹고 한 장 더 뒤집기</div>
             <div class="help-rule"><b>비상 경고</b> — 상대가 초단·홍단·청단·고도리를 <em>2장</em> 모으면 사이렌 경고 (내가 그 족보 패를 1장 이상 먹었으면 표시 안 함)</div>
             <div class="help-rule"><b>아이템</b> — 되돌리기·뒷패보기 한 판 각 <em>3회</em>까지 · 1회 구매 <em>점당 × 3배</em></div>
