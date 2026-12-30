@@ -10,16 +10,19 @@
   const CFG = window.TAZZA_KAKAO || {};
   let sdkPromise = null;
 
+  /* Kakao JS SDK 2.8.5 는 Kakao.init() 전에는 window.Kakao.Share 가 없다(init 때 Share/Auth/API 등이 붙음).
+     그래서 '로드됨'은 init 함수 존재로, '공유 가능'은 Share 존재로 나눠 판정한다. */
+  function sdkLoaded() { return !!(window.Kakao && typeof window.Kakao.init === 'function'); }
   function sdkReady() { return !!(window.Kakao && window.Kakao.Share); }
 
   /* Kakao JS SDK 1회 지연 로드 (실패/차단 시 4초 안에 포기하고 폴백으로) */
   function loadSdk() {
-    if (sdkReady()) return Promise.resolve(true);
+    if (sdkLoaded()) return Promise.resolve(true);
     if (sdkPromise) return sdkPromise;
     sdkPromise = new Promise((resolve) => {
       if (!CFG.SDK_URL) return resolve(false);
       let done = false;
-      const finish = (ok) => { if (done) return; done = true; resolve(!!ok && sdkReady()); };
+      const finish = (ok) => { if (done) return; done = true; resolve(!!ok && sdkLoaded()); };
       try {
         const s = document.createElement('script');
         s.src = CFG.SDK_URL;
@@ -39,9 +42,9 @@
     return loadSdk().then((ok) => {
       if (!ok || !window.Kakao) return false;
       try {
-        if (window.Kakao.isInitialized && window.Kakao.isInitialized()) return true;
+        if (window.Kakao.isInitialized && window.Kakao.isInitialized()) return sdkReady();
         window.Kakao.init(CFG.JS_KEY);
-        return window.Kakao.isInitialized ? !!window.Kakao.isInitialized() : true;
+        return sdkReady() && !!(window.Kakao.isInitialized && window.Kakao.isInitialized());
       } catch (e) { return false; }
     });
   }
@@ -62,6 +65,7 @@
   function tryKakao(code, url) {
     return ensureKakao().then((ok) => {
       if (!ok) return { ok: false, reason: 'sdk' };
+      if (!window.Kakao.Share) return { ok: false, reason: 'kakao' };
       try {
         const ret = window.Kakao.Share.sendDefault(buildTemplate(code, url));
         return Promise.resolve(ret).then(() => ({ ok: true, via: 'kakao' })).catch((err) => ({ ok: false, reason: 'kakao', error: err }));
