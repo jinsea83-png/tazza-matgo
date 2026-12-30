@@ -9,14 +9,17 @@
    - 캐릭터·아바타 없음 · 2인 실시간 맞고 전용
    - 서버가 보내는 이벤트 배치(events + 스냅샷)를 1단계와 같은 애니메이션·사운드로 재생
    - 패 비공개: 서버가 자기 손패(myHand)만 내려줌 · 상대는 장수(oppHandCount)만
+   - 판돈(P0): 보유 판돈·무료 충전은 클라이언트 저장소 신고값이 아니라 서버 지갑(익명 wallet 키)이 발급·보관한다.
+     방 생성·입장·무료 충전 요청에는 금액(money)을 보내지 않고 wallet 키만 보낸다.
    ============================================================ */
 (function () {
   'use strict';
 
   const SESSION_KEY = 'tajja_simple_session_v1';
   const NAME_KEY = 'tajja_simple_name_v1';
-  const MONEY_KEY = 'tajja_simple_money_v1';     // 내 보유 판돈 (기본 1,000만 냥)
-  const FREE_KEY = 'tajja_simple_free_v1';       // 하루 3회 무료 충전 사용 횟수 (로비·인게임 공통)
+  const MONEY_KEY = 'tajja_simple_money_v1';     // 내 보유 판돈 표시 캐시 (실제 권위 값은 서버 지갑 · 기본 1,000만 냥)
+  const WALLET_KEY = 'tajja_simple_wallet_v1';   // 서버 판돈 지갑 키 (기기별 익명 16바이트 hex)
+  const FREE_KEY = 'tajja_simple_free_v1';       // 하루 3회 무료 충전 사용 횟수 (서버 지갑 기준을 화면에 비추는 캐시)
   const DEFAULT_MONEY = 10000000;
   const MONEY_MAX = 1000000000000;
   const FREE_MAX = 3;
@@ -27,7 +30,7 @@
     queue: [], draining: false, pending: null, state: null,
     peekWaiters: {}, eatenSeat: 0, opponentConnected: true, reconnectTimer: null, _leaving: false,
     lastCopied: '', urlRoom: '', urlToken: '', joinPending: null, _rejoinTries: 0, _autoJoinTried: false,
-    joinError: '', pendingShare: false, _sharing: false, autoJoinError: false, rawRoomParam: ''
+    joinError: '', pendingShare: false, _sharing: false, autoJoinError: false, rawRoomParam: '', walletReq: ''
   };
 
   /* ---------------- 유틸 ---------------- */
@@ -102,6 +105,38 @@
     const frn = $('#sbLobbyFreeNote'); if (frn) frn.textContent = '오늘 남은 무료 충전 ' + freeRemaining() + '/3회';
   }
   function saveMoney(v) { ML.money = clampMoney(v); try { localStorage.setItem(MONEY_KEY, String(ML.money)); } catch (e) { } updateMoneyUI(); }
+  /* ---------------- 서버 판돈 지갑 키 ----------------
+     보유 판돈·무료 충전 횟수는 클라이언트 저장소 신고값이 아니라 서버(DO)가 wallet 키로 발급·보관한다.
+     방 생성·입장·충전 요청에는 금액(money)을 보내지 않고 이 익명 키만 보낸다. */
+  function newWalletId() {
+    try {
+      const b = new Uint8Array(16); crypto.getRandomValues(b);
+      let s = ''; for (const x of b) s += x.toString(16).padStart(2, '0');
+      return s;
+    } catch (e) {
+      let s = ''; for (let i = 0; i < 32; i++) s += Math.floor(Math.random() * 16).toString(16);
+      return s;
+    }
+  }
+  function saveWalletId(v) {
+    const id = String(v == null ? '' : v).trim().toLowerCase();
+    if (!/^[0-9a-f]{32}$/.test(id)) return '';
+    try { localStorage.setItem(WALLET_KEY, id); } catch (e) { }
+    return id;
+  }
+  function loadWalletId() {
+    try {
+      const cur = String(localStorage.getItem(WALLET_KEY) || '').trim().toLowerCase();
+      if (/^[0-9a-f]{32}$/.test(cur)) return cur;
+    } catch (e) { }
+    return saveWalletId(newWalletId());
+  }
+  /* 서버가 발급·보관 중인 내 보유 판돈을 받아 화면(localStorage 캐시)과 맞춘다 */
+  function requestWallet() {
+    const payload = { type: 'walletGet', wallet: loadWalletId() };
+    const fire = () => { if (ws && ws.readyState === 1) { try { ws.send(JSON.stringify(payload)); } catch (e) { } } };
+    if (ws && ws.readyState === 1) fire(); else ensureSocket().then(fire).catch(() => { });
+  }
   function saveSession() { try { localStorage.setItem(SESSION_KEY, JSON.stringify({ code: O.code, token: O.token })); } catch (e) { } }
   function loadSession() { try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (e) { return null; } }
   function clearSession() { try { localStorage.removeItem(SESSION_KEY); } catch (e) { } }
@@ -227,6 +262,7 @@
         else if (m.you) { O.seat = m.you.seat; }
         if (m.you && m.you.inviteToken) O.inviteToken = m.you.inviteToken;
         else if (m.you && m.you.seat !== 0) O.inviteToken = null;   // 손님은 초대 토큰을 받지 않는다
+        if (m.you && m.you.wallet) saveWalletId(m.you.wallet);     // 서버가 확인한 판돈 지갑 키를 기기에 보관
         // 서버가 반영한 내 보유 판돈을 기기에 그대로 동기화
         const meP = (m.room.players || []).find(p => p.seat === O.seat);
         if (meP && typeof meP.money === 'number' && meP.money !== ML.money) saveMoney(meP.money);
@@ -249,6 +285,23 @@
         break;
       }
       case 'peek': showPeekResult(m); break;
+      case 'wallet': {
+        // 서버 지갑 응답: 보유 판돈·남은 무료 충전 횟수가 항상 서버 발급 값이다
+        if (typeof m.money === 'number' && Number.isFinite(m.money)) saveMoney(m.money);
+        if (typeof m.freeLeft === 'number') syncFreeFromServer(m.freeLeft);
+        // 충전 요청에 대한 응답(성공=charged:true · 실패=ok:false)만 충전 결과로 처리한다 (walletGet 응답과 구분)
+        if (O.walletReq === 'freeCharge' && (m.charged === true || m.ok === false)) {
+          O.walletReq = '';
+          if (m.ok && m.charged) {
+            O.joinError = '';
+            toast('무료 충전 완료! ' + fmtN(ML.money) + '냥으로 충전했어요 (오늘 ' + freeRemaining() + '/3회 남음)');
+            renderLobby();
+            if (O.urlRoom && O.urlToken && O.screen === 'lobby' && !O._autoJoinTried) attemptAutoJoin(O.urlRoom, O.urlToken);
+            else ensurePreRoom();
+          } else { if (m.message) toast(m.message); renderLobby(); }
+        } else if (O.screen === 'lobby') renderLobby();
+        break;
+      }
       case 'peer': {
         O.opponentConnected = !!m.connected;
         if (O.screen === 'room') { renderRoom(); }
@@ -297,6 +350,7 @@
         } else if (m.message) {
           toast(m.message);
         }
+        if (m.code === 'BROKE') requestWallet();   // 서버 지갑 기준 오링이면 화면 보유 판돈을 즉시 맞춘다
         renderLobby();
         break;
       }
@@ -338,19 +392,19 @@
     return false;
   }
 
-  /* 로비에서 바로 오링 무료 충전 (하루 3회 · 1,000만 냥 · 로비·인게임 공통 횟수) */
+  /* 로비에서 바로 오링 무료 충전 (하루 3회 · 1,000만 냥 · 서버 지갑이 발급·차감)
+     클라이언트가 임의로 판돈을 채우지 않고 서버에 충전을 요청해 응답(wallet)을 받은 뒤 화면을 바꾼다. */
   function lobbyFreeCharge() {
+    Sound.resume(); Sound.sfxClick();
     const st = loadFree();
     if (st.used >= FREE_MAX) { toast('오늘 무료 충전 3회를 모두 사용했어요'); renderLobby(); return false; }
-    Sound.resume(); Sound.sfxClick();
-    saveFreeUsed(st.used + 1);
-    saveMoney(DEFAULT_MONEY);
-    O.joinError = '';
-    toast('무료 충전 완료! 10,000,000냥으로 충전했어요 (오늘 ' + (FREE_MAX - st.used - 1) + '/3회 남음)');
-    renderLobby();
-    // 초대 링크(?room=6자리&t=토큰)로 들어온 참이었다면 충전 직후 바로 자동 입장 재시도
-    if (O.urlRoom && O.urlToken && O.screen === 'lobby' && !O._autoJoinTried) attemptAutoJoin(O.urlRoom, O.urlToken);
-    else ensurePreRoom();
+    O.walletReq = 'freeCharge';
+    const payload = { type: 'walletFreeCharge', wallet: loadWalletId() };
+    const fire = () => {
+      if (ws && ws.readyState === 1) { try { ws.send(JSON.stringify(payload)); } catch (e) { O.walletReq = ''; } }
+      else { O.walletReq = ''; toast('서버에 연결할 수 없어요'); }
+    };
+    if (ws && ws.readyState === 1) fire(); else ensureSocket().then(fire).catch(() => { O.walletReq = ''; toast('서버에 연결할 수 없어요'); });
     return true;
   }
 
@@ -366,7 +420,7 @@
       if (loadMoney() <= 0) return;
       if (!ws || ws.readyState !== 1) return;
       O.preRoomPending = true;
-      try { ws.send(JSON.stringify({ type: 'createRoom', name: ML.name, money: loadMoney(), freeUsed: loadFree().used })); }
+      try { ws.send(JSON.stringify({ type: 'createRoom', name: ML.name, wallet: loadWalletId() })); }
       catch (e) { O.preRoomPending = false; }
     };
     if (ws && ws.readyState === 1) create();
@@ -397,7 +451,7 @@
     if (O.screen === 'lobby' && O.preRoom) { enterPreRoom(); return; }
     if (O.screen === 'lobby' && O.preRoomPending) { O.enterOnRoom = true; return; }   // 생성 중인 사전 방 응답을 기다린다
     O.enterOnRoom = true;
-    send({ type: 'createRoom', name: ML.name, money: loadMoney(), freeUsed: loadFree().used });
+    send({ type: 'createRoom', name: ML.name, wallet: loadWalletId() });
   }
 
   /* ---------------- 카톡으로 초대하기 (1탭) ---------------- */
@@ -426,7 +480,7 @@
     setKakaoBtnBusy(true);
     if (O.preRoomPending) return;   // 방 생성 응답(room)이 오면 그때 이어서 공유
     // direct=false(소켓 새로 연결 중)는 send()가 연결 후 전송하고, 응답은 'room' 메시지에서 이어진다
-    send({ type: 'createRoom', name: ML.name, money: loadMoney(), freeUsed: loadFree().used });
+    send({ type: 'createRoom', name: ML.name, wallet: loadWalletId() });
   }
   /* 공유 3단 폴백: (SDK 준비 시 동기) Kakao.Share → navigator.share → 링크 복사 + 큰 토스트 (js/share.js) */
   async function shareInvite(code) {
@@ -481,7 +535,7 @@
     O.joinError = ''; ML.code = code;
     O.preRoom = null; O.preRoomPending = false;   // 사전 생성 방은 서버 joinRoom 처리 때 정리된다
     O.joinPending = { code, token, mode: 'manual' };
-    send({ type: 'joinRoom', code, t: token, name: ML.name, money: loadMoney(), freeUsed: loadFree().used });
+    send({ type: 'joinRoom', code, t: token, name: ML.name, wallet: loadWalletId() });
   }
 
   function attemptAutoJoin(code, token) {
@@ -505,7 +559,7 @@
     O.joinPending = { code, token: t, mode: 'invite' };
     showAutoJoin('방에 들어가는 중…', '입장 코드 ' + code + ' · 잠시만 기다려 주세요');
     ensureSocket().then(() => {
-      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'joinRoom', code, t, name: ML.name, money: loadMoney(), freeUsed: loadFree().used }));
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'joinRoom', code, t, name: ML.name, wallet: loadWalletId() }));
       else { hideAutoJoin(); O.joinPending = null; toast('서버에 연결할 수 없어요'); }
     }).catch(() => { hideAutoJoin(); O.joinPending = null; toast('서버에 연결할 수 없어요'); });
   }
@@ -1052,6 +1106,7 @@
     if (msg) toast(msg);
     renderLobby();
     show('screen-lobby');
+    requestWallet();   // 로비 표시 보유 판돈을 서버 지갑 값으로 맞춘다
     ensurePreRoom();   // 로비로 돌아오면 다음 카톡 초대를 위해 사전 방 준비
   }
 
@@ -1132,6 +1187,7 @@
     O.rawRoomParam = rawRoom;
 
     renderLobby();
+    requestWallet();   // 로비에 보이는 내 보유 판돈은 서버 지갑이 발급한 값
 
     if (rawRoom && (!urlRoom || !urlToken)) {
       // 형식이 맞지 않거나 토큰이 빠진 초대 링크 → 어르신 친화 안내 + 새 판 만들기 유도
@@ -1190,9 +1246,10 @@
     createRoom, onJoinClick, attemptAutoJoin, cancelAutoJoin, renderLobby, renderMultiLobby, renderRoom, copyText, _showSettle: showOnlineSettle,
     kakaoInvite, shareInvite, openAdvanced, closeAdvanced, autoJoinCreate, showAutoJoinError, friendlyInviteError,
     lobbyFreeCharge, loadMoney, saveMoney, loadFree, ensurePreRoom, enterPreRoom,
+    loadWalletId, saveWalletId, requestWallet,
     _parseInviteText: parseInviteText, _inviteUrl: inviteUrl,
     _playEvent: handleEvent, _syncThreats: syncThreatBanners, _eatenSetCount: eatenSetCount,
-    _state: O, _ML: ML, _NAME_KEY: NAME_KEY, _MONEY_KEY: MONEY_KEY, _FREE_KEY: FREE_KEY
+    _state: O, _ML: ML, _NAME_KEY: NAME_KEY, _MONEY_KEY: MONEY_KEY, _FREE_KEY: FREE_KEY, _WALLET_KEY: WALLET_KEY
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();

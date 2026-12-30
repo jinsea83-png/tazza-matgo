@@ -19,6 +19,9 @@
        접속이 모두 끊기면 타이머를 멈추고 ctx.storage.setAlarm 으로만 깨워 정리한다.
      · 보안: 방 코드 6자리 + 방마다 16바이트(hex 32자) 비밀 초대 토큰 · 상수시간 비교 ·
        IP당 joinRoom/peekRoom//api/room/:code 실패 10회/10분 → 10분 차단(HTTP 429 + Retry-After).
+     · 판돈(P0): 클라이언트 localStorage 신고값을 쓰지 않는다. 서버가 `wallet:<id>` 지갑으로 보유 판돈(START_MONEY)과
+       무료 충전 횟수를 발급·영속하고, 방 생성·입장 요청에 실린 money/stake/bet/ante/pointValue 가
+       허용 목록(0 또는 START_MONEY · POINT_VALUE) 밖(1조·음수·NaN·문자열·임의 큰 수)이면 STAKE_NOT_ALLOWED 로 거부한다.
    ============================================================ */
 import * as engine from './engine.mjs';
 
@@ -32,6 +35,10 @@ const TOKEN_BYTES = 16;                   // 16바이트 = hex 32자
 const FAIL_LIMIT = 10;                    // 실패 허용 횟수 (이 횟수에 도달하면 차단)
 const FAIL_WINDOW_MS = 10 * 60 * 1000;    // 10분 누적
 const FAIL_BLOCK_MS = 10 * 60 * 1000;     // 10분 임시 차단
+const WALLET_KEY_PREFIX = 'wallet:';      // 서버 발급 판돈 지갑 (DO 저장소 영속)
+const WALLET_ID_RE = /^[0-9a-f]{32}$/;    // 익명 지갑 키 16바이트 hex (플레이어 비밀 토큰과 별개 · 본인에게만 내려감)
+const WALLET_TTL_MS = 30 * 24 * 60 * 60 * 1000;   // 30일 미사용 지갑은 스윕에서 정리
+const ALLOWED_STAKES = [0, engine.START_MONEY];   // 서버가 발급·허용하는 판돈 티어 (오링 0 · 기본 1,000만 냥)
 
 function json(data, status = 200, extraHeaders) {
   const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
@@ -82,6 +89,7 @@ function rateLimitMessage(secs) {
 /* 각자 본인에게만 내려보내는 값 — 방장에게만 초대 토큰(inviteToken)을 함께 준다 */
 function youPayload(room, p) {
   const y = { seat: p.seat, name: p.name, token: p.token };
+  if (p.wallet) y.wallet = p.wallet;   // 본인 지갑 키 (각자 본인 소켓에만 · roomPublic 에는 없음)
   if (p.seat === 0 && room && room.inviteToken) y.inviteToken = room.inviteToken;
   return y;
 }
@@ -89,21 +97,38 @@ function cleanName(s, dflt) {
   const v = String(s == null ? '' : s).replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 10);
   return v || dflt;
 }
-/* 클라이언트(localStorage)가 보내온 보유 판돈 안전 검증: 정수 · 0 이상 · 상한(1조 냥) 이하 */
-function validMoney(v) {
-  if (v === undefined || v === null || v === '') return null;
-  const n = Number(v);
-  if (!Number.isFinite(n)) return null;
-  return Math.max(0, Math.min(engine.MONEY_MAX, Math.floor(n)));
+/* ---------------- 판돈(P0) 서버 발급 지갑 ----------------
+   이전: 클라이언트 localStorage(tajja_simple_money_v1)가 보내온 money 를 그대로 좌석 보유 판돈으로 사용 → 1조 조작 가능.
+   이후: 128비트 익명 지갑 키(wallet)로 서버 지갑을 찾고, 없으면 서버가 START_MONEY 로 직접 발급한다.
+         클라이언트가 보낸 money/stake/bet/ante 는 "허용 목록(0 · START_MONEY) 안의 숫자"일 때만 통과시키고 값은 쓰지 않는다.
+         문자열·NaN·음수·소수·1조·임의 큰 수 등은 STAKE_NOT_ALLOWED 로 거부한다.
+         무료 충전 사용 횟수(free)도 클라이언트 freeUsed 가 아니라 서버 지갑이 기준이다. */
+function validWalletId(v) { return typeof v === 'string' && WALLET_ID_RE.test(v); }
+function newWallet(id) { return { id, money: engine.START_MONEY, free: null, createdAt: Date.now(), updatedAt: Date.now() }; }
+/* 서버가 허용하는 판돈 값: 숫자(정수)이면서 0(오링) 또는 START_MONEY(1,000만 냥) 뿐이다 */
+function isAllowedStakeValue(v) {
+  return typeof v === 'number' && Number.isSafeInteger(v) && ALLOWED_STAKES.indexOf(v) >= 0;
 }
-/* 클라이언트 localStorage 와 공유하는 오늘 무료 충전 사용 횟수 (0~3) */
-function validFreeUsed(v) {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return 0;
-  return Math.max(0, Math.min(engine.FREE_CHARGE_MAX, Math.floor(n)));
+/* 방 생성·입장 요청의 판돈 주장 검증 — 통과해도 좌석 판돈은 서버 지갑 값만 쓴다 */
+function stakeClaimError(msg) {
+  for (const key of ['money', 'stake', 'bet', 'ante']) {
+    if (msg[key] === undefined) continue;
+    if (!isAllowedStakeValue(msg[key])) {
+      return { code: 'STAKE_NOT_ALLOWED', message: '허용되지 않는 판돈이에요 · 판돈은 서버가 발급한 값(0 또는 ' + engine.START_MONEY.toLocaleString('en-US') + '냥)만 쓸 수 있어요' };
+    }
+  }
+  if (msg.pointValue !== undefined && !(typeof msg.pointValue === 'number' && msg.pointValue === engine.POINT_VALUE)) {
+    return { code: 'STAKE_NOT_ALLOWED', message: '허용되지 않는 점당 단위예요 · 점당 ' + engine.POINT_VALUE + '냥 고정이에요' };
+  }
+  return null;
 }
-function initFree(used) {
-  const u = validFreeUsed(used);
+function walletFreeUsed(w) {
+  if (!w || !w.free || w.free.date !== engine.todayKey()) return 0;
+  const u = Math.floor(Number(w.free.used));
+  return Number.isFinite(u) ? Math.max(0, Math.min(engine.FREE_CHARGE_MAX, u)) : 0;
+}
+function walletFreeOf(w) {
+  const u = walletFreeUsed(w);
   return u > 0 ? { date: engine.todayKey(), used: u } : null;
 }
 function roomPublic(room) {
@@ -128,6 +153,7 @@ export class RoomDurableObject {
     this.ctx = ctx;
     this.env = env || {};
     this.rooms = new Map();          // code -> room (server.js 의 rooms Map)
+    this.wallets = new Map();        // walletId -> { id, money, free, createdAt, updatedAt } (서버 발급 판돈)
     this.sockets = new Map();        // ws -> { code, token } (bind 된 소켓)
     this.wsMeta = new Map();         // ws -> { rate } (bind 전 소켓 포함)
     this.openSockets = new Set();    // 연결 유지 중인 모든 ws
@@ -147,15 +173,23 @@ export class RoomDurableObject {
   async loadPersistedRooms() {
     if (this._loaded) return;
     this._loaded = true;
-    let map = null;
+    let map = null, wmap = null;
     try { map = await this.ctx.storage.list({ prefix: ROOM_KEY_PREFIX }); } catch (e) { map = null; }
+    try { wmap = await this.ctx.storage.list({ prefix: WALLET_KEY_PREFIX }); } catch (e) { wmap = null; }
+    if (wmap) {
+      for (const [, meta] of wmap) {
+        if (!meta || !validWalletId(meta.id) || this.wallets.has(meta.id)) continue;
+        const money = (Number.isSafeInteger(meta.money) && meta.money >= 0 && meta.money <= engine.MONEY_MAX) ? meta.money : engine.START_MONEY;
+        this.wallets.set(meta.id, { id: meta.id, money, free: meta.free || null, createdAt: meta.createdAt || Date.now(), updatedAt: meta.updatedAt || Date.now() });
+      }
+    }
     if (!map) return;
     for (const [, meta] of map) {
       if (!meta || !meta.code || this.rooms.has(meta.code)) continue;
       const r = {
         code: meta.code, inviteToken: meta.inviteToken || randToken(), createdAt: meta.createdAt || Date.now(), updatedAt: meta.updatedAt || Date.now(),
         status: 'waiting', ante: meta.ante, startMoney: meta.startMoney, pointValue: meta.pointValue, allowItems: meta.allowItems !== false,
-        players: (meta.players || []).map(p => ({ token: p.token, name: p.name, seat: p.seat, ws: null, connected: false, money: p.money, free: p.free || null })),
+        players: (meta.players || []).map(p => ({ token: p.token, name: p.name, seat: p.seat, ws: null, connected: false, money: p.money, free: p.free || null, wallet: p.wallet || null })),
         g: null
       };
       if (r.players.length) this.rooms.set(r.code, r);
@@ -167,12 +201,63 @@ export class RoomDurableObject {
     const meta = {
       code: room.code, inviteToken: room.inviteToken, createdAt: room.createdAt, updatedAt: room.updatedAt, ante: room.ante, startMoney: room.startMoney,
       pointValue: room.pointValue, allowItems: room.allowItems,
-      players: room.players.map(p => ({ token: p.token, name: p.name, seat: p.seat, money: p.money, free: p.free || null }))
+      players: room.players.map(p => ({ token: p.token, name: p.name, seat: p.seat, money: p.money, free: p.free || null, wallet: p.wallet || null }))
     };
     try { return Promise.resolve(this.ctx.storage.put(ROOM_KEY_PREFIX + room.code, meta)).catch(() => { }); } catch (e) { return Promise.resolve(); }
   }
   deletePersistedRoom(code) {
     try { return Promise.resolve(this.ctx.storage.delete(ROOM_KEY_PREFIX + code)).catch(() => { }); } catch (e) { return Promise.resolve(); }
+  }
+
+  /* ---------------- 판돈 지갑 (서버 발급 · 영속) ---------------- */
+  walletFor(rawId) {
+    const id = String(rawId == null ? '' : rawId).trim().toLowerCase();
+    if (id && !validWalletId(id)) return { error: { code: 'INVALID_WALLET', message: '판돈 지갑 정보가 올바르지 않아요 · 새로고침 후 다시 시도해 주세요' } };
+    const key = id || randToken();
+    let w = this.wallets.get(key);
+    if (!w) {
+      w = newWallet(key);          // 서버가 기본 판돈(START_MONEY)으로 직접 발급
+      this.wallets.set(key, w);
+      this.persistWallet(w);
+    }
+    w.updatedAt = Date.now();
+    return { wallet: w };
+  }
+  persistWallet(w) {
+    if (!w || !validWalletId(w.id)) return Promise.resolve();
+    try {
+      return Promise.resolve(this.ctx.storage.put(WALLET_KEY_PREFIX + w.id, { id: w.id, money: w.money, free: w.free || null, createdAt: w.createdAt, updatedAt: w.updatedAt })).catch(() => { });
+    } catch (e) { return Promise.resolve(); }
+  }
+  deletePersistedWallet(id) {
+    try { return Promise.resolve(this.ctx.storage.delete(WALLET_KEY_PREFIX + id)).catch(() => { }); } catch (e) { return Promise.resolve(); }
+  }
+  /* 좌석의 최신 보유 판돈·무료 충전 기록을 서버 지갑에 반영한다 (정산·무료 충전·방 나가기 후 호출) */
+  syncWallet(player) {
+    if (!player || !player.wallet) return;
+    const w = this.wallets.get(player.wallet);
+    if (!w) return;
+    const m = Number(player.money);
+    if (Number.isFinite(m)) w.money = Math.max(0, Math.min(engine.MONEY_MAX, Math.floor(m)));
+    w.free = walletFreeOf(player) ? { date: engine.todayKey(), used: walletFreeUsed(player) } : null;
+    w.updatedAt = Date.now();
+    this.persistWallet(w);
+  }
+  syncRoomWallets(room) {
+    if (!room) return;
+    for (const p of room.players) this.syncWallet(p);
+  }
+  pruneWallets(now = Date.now()) {
+    if (!this.wallets.size) return;
+    const inUse = new Set();
+    for (const r of this.rooms.values()) for (const p of r.players) if (p.wallet) inUse.add(p.wallet);
+    for (const [id, w] of this.wallets) {
+      if (inUse.has(id)) continue;
+      if (now - (w.updatedAt || 0) > WALLET_TTL_MS) { this.wallets.delete(id); this.deletePersistedWallet(id); }
+    }
+  }
+  walletState(w) {
+    return { type: 'wallet', ok: true, wallet: w.id, money: w.money, freeLeft: Math.max(0, engine.FREE_CHARGE_MAX - walletFreeUsed(w)) };
   }
 
   /* ---------------- IP 실패 차단 (실패 10회 / 10분 → 10분 차단) ---------------- */
@@ -337,6 +422,32 @@ export class RoomDurableObject {
     const ip = (this.wsMeta.get(ws) || {}).ip || 'unknown';
 
     switch (type) {
+      /* ---- 판돈 지갑 조회 (로비 표시용 · 서버가 발급한 보유 판돈) ---- */
+      case 'walletGet': {
+        const wr = this.walletFor(msg.wallet);
+        if (wr.error) { this.send(ws, { type: 'error', code: wr.error.code, message: wr.error.message }); return; }
+        this.send(ws, this.walletState(wr.wallet));
+        return;
+      }
+
+      /* ---- 로비 오링 무료 충전 (하루 3회 · 서버 지갑 기준) ---- */
+      case 'walletFreeCharge': {
+        const wr = this.walletFor(msg.wallet);
+        if (wr.error) { this.send(ws, { type: 'error', code: wr.error.code, message: wr.error.message }); return; }
+        const w = wr.wallet;
+        const used = walletFreeUsed(w);
+        if (w.money > 0) { this.send(ws, { type: 'wallet', ok: false, code: 'NOT_BROKE', message: '판돈이 남아 있어요', money: w.money, freeLeft: Math.max(0, engine.FREE_CHARGE_MAX - used), wallet: w.id }); return; }
+        if (used >= engine.FREE_CHARGE_MAX) { this.send(ws, { type: 'wallet', ok: false, code: 'FREE_LIMIT', message: '오늘 무료 충전 3회를 모두 사용했어요', money: w.money, freeLeft: 0, wallet: w.id }); return; }
+        w.money = engine.FREE_CHARGE_AMOUNT;
+        w.free = { date: engine.todayKey(), used: used + 1 };
+        w.updatedAt = Date.now();
+        this.persistWallet(w);
+        // 이 지갑이 이미 방 좌석에 앉아 있으면 좌석 판돈도 함께 채운다
+        if (room && me && me.wallet === w.id) { me.money = w.money; me.free = { date: w.free.date, used: w.free.used }; room.updatedAt = Date.now(); this.broadcastRoom(room); this.persistRoom(room); }
+        this.send(ws, { type: 'wallet', ok: true, charged: true, wallet: w.id, money: w.money, freeLeft: Math.max(0, engine.FREE_CHARGE_MAX - walletFreeUsed(w)) });
+        return;
+      }
+
       /* ---- 대기실 정보 조회 (입장 코드 + 비밀 토큰 일치 시에만 정보 반환) ---- */
       case 'peekRoom': {
         const now = Date.now();
@@ -359,9 +470,15 @@ export class RoomDurableObject {
 
       /* ---- 방 만들기 (방장 = seat 0 · 이름 비우면 '방장') ---- */
       case 'createRoom': {
+        // 판돈(P0): 클라이언트가 실어 보낸 money/stake/bet/ante 는 허용 목록 밖이면 거부하고,
+        // 통과해도 좌석 판돈은 서버 지갑(wallet) 값만 쓴다.
+        const stakeErr = stakeClaimError(msg);
+        if (stakeErr) { this.send(ws, { type: 'error', code: stakeErr.code, message: stakeErr.message }); return; }
+        const wr = this.walletFor(msg.wallet);
+        if (wr.error) { this.send(ws, { type: 'error', code: wr.error.code, message: wr.error.message }); return; }
         if (room && me) this.handleLeave(ws, room, me, true);
-        const money = validMoney(msg.money);
-        if (money === 0) { this.send(ws, { type: 'error', code: 'BROKE', message: '보유 판돈이 0냥이에요 · 무료 충전 후 다시 시도해 주세요' }); return; }
+        const w = wr.wallet;
+        if (w.money <= 0) { this.send(ws, { type: 'error', code: 'BROKE', message: '보유 판돈이 0냥이에요 · 무료 충전 후 다시 시도해 주세요' }); return; }
         const start = engine.START_MONEY;
         const r = {
           code: this.code6(), inviteToken: randToken(), createdAt: Date.now(), updatedAt: Date.now(), status: 'waiting',
@@ -370,7 +487,7 @@ export class RoomDurableObject {
         };
         const host = {
           token: randToken(), name: cleanName(msg.name, '방장'), seat: 0, ws: null, connected: true,
-          money: money == null ? start : money, free: initFree(msg.freeUsed)
+          money: w.money, free: walletFreeOf(w), wallet: w.id
         };
         r.players.push(host); this.rooms.set(r.code, r); this.bind(ws, r, host);
         this.send(ws, { type: 'room', room: roomPublic(r), you: youPayload(r, host), created: true });
@@ -384,6 +501,9 @@ export class RoomDurableObject {
         const now = Date.now();
         const secs0 = this.blockedFor(ip, now);
         if (secs0) { this.send(ws, { type: 'error', code: 'RATE_LIMITED', message: rateLimitMessage(secs0), retryAfter: secs0 }); return; }
+        // 판돈(P0): 클라이언트가 실어 보낸 money/stake/bet/ante 는 허용 목록 밖이면 즉시 거부
+        const stakeErr = stakeClaimError(msg);
+        if (stakeErr) { this.send(ws, { type: 'error', code: stakeErr.code, message: stakeErr.message }); return; }
         // 다른 방(로비 사전 생성 방 포함)에 붙어 있었다면 먼저 정리
         if (room && me) this.handleLeave(ws, room, me, true);
         const code = normCode(msg.code);
@@ -411,11 +531,14 @@ export class RoomDurableObject {
         }
         if (r.status !== 'waiting') { this.send(ws, { type: 'error', code: 'IN_PROGRESS', message: '이미 게임이 시작된 방이에요' }); return; }
         if (r.players.length >= 2) { this.send(ws, { type: 'error', code: 'ROOM_FULL', message: '방이 이미 가득 찼어요' }); return; }
-        const money = validMoney(msg.money);
-        if (money === 0) { this.send(ws, { type: 'error', code: 'BROKE', message: '보유 판돈이 0냥이에요 · 무료 충전 후 다시 시도해 주세요' }); return; }
+        // 손님의 보유 판돈도 서버 지갑에서 발급·조회한다 (클라이언트 money 는 쓰지 않음)
+        const wr = this.walletFor(msg.wallet);
+        if (wr.error) { this.send(ws, { type: 'error', code: wr.error.code, message: wr.error.message }); return; }
+        const w = wr.wallet;
+        if (w.money <= 0) { this.send(ws, { type: 'error', code: 'BROKE', message: '보유 판돈이 0냥이에요 · 무료 충전 후 다시 시도해 주세요' }); return; }
         const guest = {
           token: randToken(), name: cleanName(msg.name, '손님'), seat: 1, ws: null, connected: true,
-          money: money == null ? engine.START_MONEY : money, free: initFree(msg.freeUsed)
+          money: w.money, free: walletFreeOf(w), wallet: w.id
         };
         r.players.push(guest); this.bind(ws, r, guest);
         this.broadcastRoom(r);
@@ -475,6 +598,7 @@ export class RoomDurableObject {
       case 'action': {
         if (!room || !me) { this.send(ws, { type: 'error', message: '방에 입장해 있지 않아요' }); return; }
         const res = engine.handleAction(room, me.seat, msg.action);
+        this.syncRoomWallets(room);   // 정산·무료 충전으로 바뀐 보유 판돈을 서버 지갑에 즉시 반영
         if (res.peek) {
           this.send(ws, { type: 'peek', key: res.peek.key, left: res.peek.left, used: res.peek.used });
           return;
@@ -502,10 +626,12 @@ export class RoomDurableObject {
   }
 
   handleLeave(ws, room, player, silent) {
+    this.syncWallet(player);   // 방을 나가도 서버 지갑에 최신 보유 판돈이 남는다
     const idx = room.players.indexOf(player);
     if (idx >= 0) room.players.splice(idx, 1);
     player.ws = null; player.connected = false;
-    if (ws) { this.sockets.delete(ws); this.wsMeta.delete(ws); }
+    // 소켓의 속도제한·IP 메타는 남겨 둔다 — 방에서 나간 뒤 같은 연결로 새 방을 다시 만들 수 있어야 한다 (server.js 와 동일)
+    if (ws) { this.sockets.delete(ws); }
     if (!silent) this.send(ws, { type: 'left' });
     if (room.players.length === 0) {
       this.rooms.delete(room.code); this.deletePersistedRoom(room.code); this.scheduleAlarm();
@@ -558,11 +684,13 @@ export class RoomDurableObject {
       const anyConnected = room.players.some(p => p.connected);
       const idle = now - room.updatedAt;
       if (!anyConnected && ((room.status === 'waiting' && idle > WAIT_IDLE_MS) || idle > PLAY_IDLE_MS)) {
+        this.syncRoomWallets(room);   // 방 정리 전 최신 보유 판돈을 지갑에 보존
         this.rooms.delete(room.code);
         this.deletePersistedRoom(room.code);
         removed++;
       }
     }
+    this.pruneWallets(now);   // 30일 미사용 지갑 정리 (사용 중인 방 지갑은 유지)
     return removed;
   }
   touchActive() {

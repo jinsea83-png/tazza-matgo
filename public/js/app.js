@@ -1910,6 +1910,9 @@ function initApp() {
 }
 initApp();
 
-/* 테스트/검증용 핸들 (UI에는 노출되지 않음) */
+/* 테스트/검증용 핸들 — 프로덕션 빌드에서는 절대 노출하지 않는다 (DEV_HANDLES=false 고정 · 콘솔에서 window.__G / window.__api 모두 undefined) */
+const DEV_HANDLES = false;
+if (DEV_HANDLES) {
 window.__G = G;
 window.__api = { G, DECK48, BONUS_CARDS, ANTE_PRESETS, ITEM_MAX, ROUND_ITEM_MAX, antePoint, askGoStop, flipDeckCard, comGoStop, comChooseCard, comPickFloor, findShakeMonths, findBombMonths, fixTripleFloor, chooseFloor, doTake, beokkPenalty, beokkEat, jappeok, jjokBonus, ttadakBonus, sseulBonus, CARD_BY_KEY, Lobby, startRound, beginTurn, endTurn, resolvePlayedCard, doBomb, declareShake, settleWin, finishByExhaustion, nagari, nextRound, backToLobby, scoreBreakdown, currentScore, applyGo, computeSettlement, settlementStamps, newGameFromLobby, resetMoney, resetGame, useUndo, usePeek, takeUndoSnapshot, render, renderLobby, show, cardSVG, backSVG, threshold, Sound, fxShout, fxThreat, clearThreatBadge, THREAT_INFO, layoutGame, setKukjin, autoKukjin, bestKukjinPi, isKukjinPi, hasKukjin, jokboProgress, kindCounts, freeChargeState, freeChargeRemaining, consumeFreeCharge, todayKey, useFreeCharge, itemPrice, itemAllowed, roundItemLeft, openItemShop, buyItem, openHelp, openEaten, toggleItems, syncFloorSlots, syncHandSlots, floorPrefOrder, humanPlay, humanShake, humanBomb, askShake, revealShake, showKukjinPopup, hideKukjinPopup, makeBombPassCard, isBombPass, monthEatenCount, survDotHTML, cardLabel, sortCards };
+}

@@ -146,13 +146,16 @@ async function main() {
   wsA.receive({ type: 'peekRoom', code: '999998' });
   check('DO: peekRoom 없는 방 → roomInfo exists:false (상세 필드 없음)', wsA.last().type === 'roomInfo' && wsA.last().exists === false && !('host' in wsA.last()) && !('status' in wsA.last()), wsA.last());
 
-  wsA.receive({ type: 'createRoom', name: '할머니', money: 5000000, freeUsed: 1 });
+  const walletA = 'a1'.repeat(16);   // 판돈 지갑 키(익명 32자 hex) — 금액은 보내지 않는다(서버가 발급)
+  const walletB = 'b2'.repeat(16);
+  wsA.receive({ type: 'createRoom', name: '할머니', wallet: walletA });
   const roomMsgA = wsA.ofType('room')[0];
   check('DO: createRoom → room(created) · 6자리 코드 · seat 0 · 플레이어 토큰 32자 · 초대 토큰 32자 별도 발급',
     !!roomMsgA && roomMsgA.created === true && /^\d{6}$/.test(roomMsgA.room.code) && roomMsgA.you.seat === 0 &&
     typeof roomMsgA.you.token === 'string' && HEX32.test(roomMsgA.you.token) &&
     typeof roomMsgA.you.inviteToken === 'string' && HEX32.test(roomMsgA.you.inviteToken) && roomMsgA.you.inviteToken !== roomMsgA.you.token &&
-    roomMsgA.room.players[0].money === 5000000, roomMsgA && { code: roomMsgA.room.code, you: roomMsgA.you });
+    roomMsgA.room.players[0].money === 10000000 && roomMsgA.you.wallet === walletA, roomMsgA && { code: roomMsgA.room.code, you: roomMsgA.you });
+  check('DO: roomPublic 에 지갑 키(wallet)·inviteToken 없음 (본인 you 에만)', !JSON_HAS(roomMsgA.room, walletA) && !('wallet' in roomMsgA.room.players[0]));
   const code = roomMsgA.room.code, hostToken = roomMsgA.you.token, inviteToken = roomMsgA.you.inviteToken;
   check('DO: roomPublic 에 inviteToken 없음 (응답 어디에도 초대 토큰 미노출)', !JSON_HAS(roomMsgA.room, inviteToken) && !('inviteToken' in roomMsgA.room), Object.keys(roomMsgA.room));
   await tick(); // persistRoom(put) 마이크로태스크
@@ -178,16 +181,16 @@ async function main() {
   /* 게스트 입장: 토큰 없이는 거부 */
   const wsB = new FakeWs('B');
   do1.acceptSocket(wsB, '198.51.100.12');
-  wsB.receive({ type: 'joinRoom', code, name: '', money: 10000000, freeUsed: 0 });
+  wsB.receive({ type: 'joinRoom', code, name: '', wallet: walletB });
   const errNoTok = wsB.ofType('error').slice(-1)[0];
   check('DO: joinRoom 토큰 없음 → ROOM_NOT_FOUND · 방 정보/토큰 미노출 · room 메시지 없음',
     !!errNoTok && errNoTok.code === 'ROOM_NOT_FOUND' && !JSON_HAS(errNoTok, '할머니') && !JSON_HAS(errNoTok, inviteToken) && wsB.ofType('room').length === 0, errNoTok);
-  wsB.receive({ type: 'joinRoom', code, t: 'a'.repeat(32), name: '', money: 10000000, freeUsed: 0 });
+  wsB.receive({ type: 'joinRoom', code, t: 'a'.repeat(32), name: '', wallet: walletB });
   const errBadTok = wsB.ofType('error').slice(-1)[0];
   check('DO: joinRoom 잘못된 토큰 → ROOM_NOT_FOUND · 상세정보 미노출 · room 미발급', !!errBadTok && errBadTok.code === 'ROOM_NOT_FOUND' && !JSON_HAS(errBadTok, '할머니') && !JSON_HAS(errBadTok, 'a'.repeat(32)) && wsB.ofType('room').length === 0, errBadTok);
 
   wsB.clear(); wsA.clear();
-  wsB.receive({ type: 'joinRoom', code, t: inviteToken, name: '', money: 10000000, freeUsed: 0 });
+  wsB.receive({ type: 'joinRoom', code, t: inviteToken, name: '', wallet: walletB });
   const roomMsgB = wsB.ofType('room')[0];
   check('DO: joinRoom 일치 토큰 → 손님 이름 기본값 "손님" · seat 1 · 양쪽에 room 브로드캐스트',
     !!roomMsgB && roomMsgB.you.seat === 1 && roomMsgB.you.name === '손님' && roomMsgB.room.players.length === 2 && wsA.ofType('room').some(m => m.room.players.length === 2), roomMsgB && roomMsgB.you);
@@ -199,7 +202,7 @@ async function main() {
   /* 가득 찬 방: 새 소켓이 토큰을 가지고도 ROOM_FULL */
   const wsX = new FakeWs('X');
   do1.acceptSocket(wsX, '198.51.100.13');
-  wsX.receive({ type: 'joinRoom', code, t: inviteToken, name: '셋째', money: 10000000, freeUsed: 0 });
+  wsX.receive({ type: 'joinRoom', code, t: inviteToken, name: '셋째', wallet: 'e5'.repeat(16) });
   check('DO: 만원인 방 joinRoom(토큰 일치) → ROOM_FULL error', wsX.sent.filter(m => m.type === 'error').some(m => m.code === 'ROOM_FULL'), wsX.sent.filter(m => m.type === 'error'));
 
   wsB.receive({ type: 'start' });
@@ -259,7 +262,7 @@ async function main() {
 
   const wsC = new FakeWs('C');
   do1.acceptSocket(wsC, '198.51.100.14');
-  wsC.receive({ type: 'createRoom', name: '아버지', money: 10000000, freeUsed: 0 });
+  wsC.receive({ type: 'createRoom', name: '아버지', wallet: 'c3'.repeat(16) });
   const roomC = wsC.ofType('room')[0];
   const codeC = roomC.room.code, tokenC = roomC.you.token, inviteC = roomC.you.inviteToken;
   await tick();
@@ -294,7 +297,7 @@ async function main() {
     check('DO: 차단된 IP 는 올바른 토큰으로도 peekRoom 거부(RATE_LIMITED)', wsBad.last().type === 'error' && wsBad.last().code === 'RATE_LIMITED', wsBad.last());
     const wsBad2 = new FakeWs('bad2');
     do2.acceptSocket(wsBad2, ipBad);
-    wsBad2.receive({ type: 'joinRoom', code: codeC, t: inviteC, name: 'x', money: 10000000, freeUsed: 0 });
+    wsBad2.receive({ type: 'joinRoom', code: codeC, t: inviteC, name: 'x', wallet: walletB });
     check('DO: 차단된 IP 의 joinRoom 도 RATE_LIMITED', wsBad2.last().type === 'error' && wsBad2.last().code === 'RATE_LIMITED', wsBad2.last());
 
     // HTTP: /api/room/:code — 10회째 429 + Retry-After + 친절한 한국어 메시지
@@ -353,10 +356,10 @@ async function main() {
   await doP.ready();
   const wsP1 = new FakeWs('P1'), wsP2 = new FakeWs('P2');
   doP.acceptSocket(wsP1, '198.51.100.21'); doP.acceptSocket(wsP2, '198.51.100.22');
-  wsP1.receive({ type: 'createRoom', name: '방장', money: 10000000, freeUsed: 0 });
+  wsP1.receive({ type: 'createRoom', name: '방장', wallet: 'd4'.repeat(16) });
   const pRoom = wsP1.ofType('room')[0];
   const codeP = pRoom.room.code, inviteP = pRoom.you.inviteToken;
-  wsP2.receive({ type: 'joinRoom', code: codeP, t: inviteP, name: '손님', money: 10000000, freeUsed: 0 });
+  wsP2.receive({ type: 'joinRoom', code: codeP, t: inviteP, name: '손님', wallet: 'f6'.repeat(16) });
   wsP1.receive({ type: 'start' });
   check('DO: TTL 테스트용 대국 시작', doP.rooms.get(codeP).status === 'playing');
   wsP1.close(1000, 'bye'); wsP2.close(1000, 'bye');
@@ -369,7 +372,7 @@ async function main() {
   const doW = new RoomDurableObject(new MockCtx(new Map()), {});
   await doW.ready();
   const wsW = new FakeWs('W'); doW.acceptSocket(wsW, '198.51.100.23');
-  wsW.receive({ type: 'createRoom', name: '방장', money: 10000000, freeUsed: 0 });
+  wsW.receive({ type: 'createRoom', name: '방장', wallet: '07'.repeat(16) });
   const codeW = wsW.ofType('room')[0].room.code;
   wsW.close(1000, 'bye'); await tick(10); await tick(10);
   doW.rooms.get(codeW).updatedAt = Date.now() - 10 * 60 * 1000;   // 10분 전 → 아직 유지
@@ -377,6 +380,175 @@ async function main() {
   check('DO: 10분 무연결 대기실은 유지 (30분 미만)', doW.rooms.has(codeW));
   // cleanup: 남은 타이머 정리
   for (const d of [do1, do2, doP, doW]) { if (d._sweepTimer) { clearInterval(d._sweepTimer); d._sweepTimer = null; } }
+
+  /* ================= 7) P0 판돈 — 서버 발급 지갑 · 허용 목록 검증 ================= */
+  {
+    const sharedS = new Map();
+    const doS = new RoomDurableObject(new MockCtx(sharedS), {});
+    await doS.ready();
+    const W1 = '1a'.repeat(16), W2 = '2b'.repeat(16), W3 = '3c'.repeat(16);
+    const ipS = '198.51.100.31';
+
+    /* 7-1) 비정상 판돈은 방 생성 자체가 거부된다 (JSON 으로 보낼 수 있는 모든 유형) */
+    const badValues = [
+      ['1조(1000000000000)', 1000000000000], ['1000조', 1e15], ['음수(-100)', -100], ['소수(1000.5)', 1000.5],
+      ['문자열("10000000")', '10000000'], ['문자열("abc")', 'abc'], ['빈 문자열', ''], ['불리언', true],
+      ['객체', {}], ['배열', [10000000]], ['null(NaN·Infinity 가 JSON 이 된 값)', null], ['허용 목록 밖 500만', 5000000], ['임의 큰 수 1억', 100000000]
+    ];
+    let badBlocked = 0;
+    for (const [label, v] of badValues) {
+      const ws = new FakeWs('bad');
+      doS.acceptSocket(ws, ipS);
+      ws.receive({ type: 'createRoom', name: '플레이어1', wallet: W1, money: v });
+      const e = ws.ofType('error').slice(-1)[0];
+      const blocked = !!e && e.code === 'STAKE_NOT_ALLOWED' && ws.ofType('room').length === 0 && /허용되지 않는 판돈/.test(e.message || '');
+      if (blocked) badBlocked++; else console.log('  [P0] createRoom 미차단 값:', label, JSON.stringify(ws.sent).slice(0, 200));
+      ws.close(1000, 'bye');
+    }
+    check('DO P0: createRoom 비정상 판돈 ' + badValues.length + '종(1조·음수·문자열·null·임의 큰 수 등) 전부 STAKE_NOT_ALLOWED 거부 · 방 미생성',
+      badBlocked === badValues.length && doS.rooms.size === 0, { badBlocked, total: badValues.length, rooms: doS.rooms.size });
+    {
+      const wsRaw = new FakeWs('raw');
+      doS.acceptSocket(wsRaw, ipS);
+      wsRaw.receive('{"type":"createRoom","name":"플레이어1","wallet":"' + W1 + '","money":NaN}');
+      check('DO P0: JSON 에 NaN 을 직접 써 보내도 파싱 실패로 무시 · 방 미생성', wsRaw.ofType('room').length === 0 && doS.rooms.size === 0);
+      wsRaw.close(1000, 'bye');
+    }
+    /* 7-2) stake · bet · ante · pointValue 필드도 같은 허용 목록으로 거부 */
+    {
+      const ws = new FakeWs('fields'); doS.acceptSocket(ws, ipS);
+      const bads = [{ stake: 1000000000000 }, { bet: 1000000000000 }, { ante: 123 }, { pointValue: 999 }, { stake: '10000000' }, { bet: -1 }];
+      let n = 0;
+      for (const f of bads) {
+        ws.clear();
+        ws.receive(Object.assign({ type: 'createRoom', name: '플레이어1', wallet: W1 }, f));
+        const e = ws.ofType('error').slice(-1)[0];
+        if (e && e.code === 'STAKE_NOT_ALLOWED' && ws.ofType('room').length === 0) n++;
+      }
+      check('DO P0: stake·bet·ante·pointValue 조작(' + bads.length + '종) 전부 STAKE_NOT_ALLOWED 거부', n === bads.length && doS.rooms.size === 0, { n, total: bads.length });
+      ws.clear();
+      ws.receive({ type: 'createRoom', name: '플레이어1', wallet: 'not-a-wallet' });
+      check('DO P0: 형식이 틀린 지갑 키(wallet) → INVALID_WALLET 거부', (ws.ofType('error').slice(-1)[0] || {}).code === 'INVALID_WALLET' && doS.rooms.size === 0, ws.ofType('error').slice(-1)[0]);
+      ws.close(1000, 'bye');
+    }
+
+    /* 7-3) 정상 — 지갑 키만 보낸 createRoom 통과 · 서버가 판돈 10,000,000냥 발급·영속 */
+    const wsHost = new FakeWs('host'); doS.acceptSocket(wsHost, '198.51.100.32');
+    wsHost.receive({ type: 'createRoom', name: '플레이어1', wallet: W1 });
+    let hostRoom = wsHost.ofType('room').slice(-1)[0];
+    check('DO P0: 정상 — 지갑 키만 보낸 createRoom 통과 · 서버 발급 판돈 10,000,000냥 · you.wallet 회신',
+      !!hostRoom && hostRoom.room.players[0].money === 10000000 && hostRoom.you.wallet === W1 && /^\d{6}$/.test(hostRoom.room.code), hostRoom && hostRoom.room.players);
+    await tick();
+    check('DO P0: 지갑이 저장소에 영속 (wallet:<id> · money 10000000)', sharedS.has('wallet:' + W1) && sharedS.get('wallet:' + W1).money === 10000000, [...sharedS.keys()].filter(k => k.startsWith('wallet:')));
+    check('DO P0: 방 응답(roomPublic·roomInfo)에 지갑 키 없음', !JSON_HAS(hostRoom.room, W1) && !JSON_HAS(hostRoom.room.players[0], W1));
+
+    /* 7-4) 허용 티어(10,000,000 · 0) 주장은 통과하되 좌석 판돈은 서버 지갑 값 */
+    wsHost.clear();
+    wsHost.receive({ type: 'createRoom', name: '플레이어1', wallet: W1, money: 10000000 });
+    hostRoom = wsHost.ofType('room').slice(-1)[0];
+    check('DO P0: 정상 허용 판돈(10,000,000) createRoom 통과', !!hostRoom && hostRoom.room.players[0].money === 10000000, hostRoom && hostRoom.room.players);
+    wsHost.clear();
+    wsHost.receive({ type: 'createRoom', name: '플레이어1', wallet: W1, money: 0 });
+    hostRoom = wsHost.ofType('room').slice(-1)[0];
+    check('DO P0: money:0 을 주장해도 좌석 판돈은 서버 지갑 값 10,000,000 (클라이언트 신고값 무시)', !!hostRoom && hostRoom.room.players[0].money === 10000000, hostRoom && hostRoom.room.players);
+
+    /* 7-5) joinRoom — 비정상 판돈 거부 · 정상 손님도 서버 지갑 판돈 */
+    const codeS = hostRoom.room.code, inviteS = hostRoom.you.inviteToken;
+    const wsBadJoin = new FakeWs('badjoin'); doS.acceptSocket(wsBadJoin, '198.51.100.33');
+    wsBadJoin.receive({ type: 'joinRoom', code: codeS, t: inviteS, name: '플레이어2', wallet: W2, money: 1000000000000 });
+    check('DO P0: joinRoom 1조 판돈 주장 → STAKE_NOT_ALLOWED · 좌석 미배정(players 1명 유지)',
+      (wsBadJoin.ofType('error').slice(-1)[0] || {}).code === 'STAKE_NOT_ALLOWED' && doS.rooms.get(codeS).players.length === 1, wsBadJoin.sent);
+    wsBadJoin.receive({ type: 'joinRoom', code: codeS, t: inviteS, name: '플레이어2', wallet: W2, money: -5 });
+    check('DO P0: joinRoom 음수 판돈 주장 → STAKE_NOT_ALLOWED · 좌석 미배정',
+      (wsBadJoin.ofType('error').slice(-1)[0] || {}).code === 'STAKE_NOT_ALLOWED' && doS.rooms.get(codeS).players.length === 1);
+    wsBadJoin.close(1000, 'bye');
+    const wsGuest = new FakeWs('guest'); doS.acceptSocket(wsGuest, '198.51.100.34');
+    wsGuest.receive({ type: 'joinRoom', code: codeS, t: inviteS, name: '플레이어2', wallet: W2 });
+    const gRoom = wsGuest.ofType('room').slice(-1)[0];
+    check('DO P0: joinRoom 정상 — 손님 판돈도 서버 지갑 발급 10,000,000냥 · you.wallet 회신',
+      !!gRoom && gRoom.you.seat === 1 && gRoom.room.players[1].money === 10000000 && gRoom.you.wallet === W2, gRoom && gRoom.room.players);
+    check('DO P0: 상대 지갑 키 비노출 (손님 메시지에 방장 지갑 없음 · 방장 메시지에 손님 지갑 없음)',
+      !JSON_HAS(wsGuest.sent, W1) && !JSON_HAS(wsHost.sent, W2), { toGuest: wsGuest.sent.length, toHost: wsHost.sent.length });
+
+    /* 7-6) 정산 등으로 좌석 판돈이 바뀌면 서버 지갑에 반영되고, 다시 방을 만들어도 그 값이 기준 */
+    wsGuest.receive({ type: 'leave' });
+    doS.rooms.get(codeS).players[0].money = 7777777;   // 정산 결과 시뮬레이션
+    wsHost.receive({ type: 'leave' });
+    wsHost.close(1000, 'bye');
+    await tick();
+    check('DO P0: 방을 나가면 좌석 판돈이 서버 지갑에 동기화(wallet 7,777,777 · 저장소 반영)',
+      doS.wallets.get(W1).money === 7777777 && sharedS.get('wallet:' + W1).money === 7777777, doS.wallets.get(W1));
+    // leave 뒤 같은 소켓은 wsMeta 가 삭제되어 더 이상 메시지를 받지 않으므로 새 소켓으로 다시 접속
+    const wsHost2 = new FakeWs('host2'); doS.acceptSocket(wsHost2, '198.51.100.32');
+    wsHost2.receive({ type: 'createRoom', name: '플레이어1', wallet: W1, money: 10000000 });
+    hostRoom = wsHost2.ofType('room').slice(-1)[0];
+    check('DO P0: 다시 createRoom 해도 좌석 판돈은 서버 지갑 7,777,777 (10,000,000 주장으로 되돌릴 수 없음)',
+      !!hostRoom && hostRoom.room.players[0].money === 7777777, hostRoom && hostRoom.room.players);
+    wsHost2.receive({ type: 'leave' });
+    wsHost2.close(1000, 'bye');
+
+    /* 7-7) 지갑 조회 · 로비 무료 충전(하루 3회 · 서버 지갑 기준) · freeUsed 무시 */
+    const wsW3 = new FakeWs('w3'); doS.acceptSocket(wsW3, '198.51.100.35');
+    wsW3.receive({ type: 'walletGet', wallet: W3 });
+    let wMsg = wsW3.ofType('wallet').slice(-1)[0];
+    check('DO P0: walletGet → 서버 발급 지갑(money 10,000,000 · freeLeft 3) · 새 지갑이면 서버가 직접 발급',
+      !!wMsg && wMsg.ok === true && wMsg.money === 10000000 && wMsg.freeLeft === 3 && wMsg.wallet === W3, wMsg);
+    wsW3.receive({ type: 'walletFreeCharge', wallet: W3 });
+    wMsg = wsW3.ofType('wallet').slice(-1)[0];
+    check('DO P0: 판돈이 남아 있으면 로비 무료 충전 거부(NOT_BROKE)', wMsg.ok === false && wMsg.code === 'NOT_BROKE' && wMsg.money === 10000000, wMsg);
+    doS.wallets.get(W3).money = 0;   // 오링 상태 시뮬레이션
+    const freeSeq = [];
+    for (let i = 1; i <= 3; i++) {
+      wsW3.receive({ type: 'walletFreeCharge', wallet: W3 });
+      const m = wsW3.ofType('wallet').slice(-1)[0];
+      freeSeq.push({ ok: m.ok, charged: m.charged, money: m.money, freeLeft: m.freeLeft });
+      if (i < 3) doS.wallets.get(W3).money = 0;
+    }
+    check('DO P0: 오링 로비 무료 충전 3회 — 매번 10,000,000냥 충전 · freeLeft 2→1→0',
+      freeSeq.every(x => x.ok === true && x.charged === true && x.money === 10000000) && freeSeq[0].freeLeft === 2 && freeSeq[1].freeLeft === 1 && freeSeq[2].freeLeft === 0, freeSeq);
+    doS.wallets.get(W3).money = 0;
+    wsW3.receive({ type: 'walletFreeCharge', wallet: W3 });
+    wMsg = wsW3.ofType('wallet').slice(-1)[0];
+    check('DO P0: 무료 충전 4회째 → FREE_LIMIT 거부 · 판돈 0 유지', wMsg.ok === false && wMsg.code === 'FREE_LIMIT' && doS.wallets.get(W3).money === 0, wMsg);
+    doS.wallets.get(W3).money = 10000000;
+    wsW3.clear();
+    wsW3.receive({ type: 'createRoom', name: '플레이어1', wallet: W3, freeUsed: 0 });   // 클라이언트가 무료 충전 횟수를 0으로 신고
+    const w3Room = wsW3.ofType('room').slice(-1)[0];
+    const w3Seat = w3Room && doS.rooms.get(w3Room.room.code) && doS.rooms.get(w3Room.room.code).players[0];
+    check('DO P0: 클라이언트 freeUsed:0 신고 무시 — 서버 지갑의 오늘 사용 3회가 그대로 좌석에 반영', !!w3Seat && w3Seat.free && w3Seat.free.used === 3, w3Seat && w3Seat.free);
+    wsW3.receive({ type: 'leave' });
+    wsW3.clear();
+    wsW3.receive({ type: 'walletGet', wallet: '8e'.repeat(16) });
+    check('DO P0: 방에서 나간 뒤에도 같은 소켓으로 다음 메시지 정상 처리(leave 후 재이용 — server.js 와 동일)', (wsW3.ofType('wallet').slice(-1)[0] || {}).ok === true && wsW3.ofType('wallet').slice(-1)[0].money === 10000000, wsW3.ofType('wallet').slice(-1)[0]);
+    wsW3.close(1000, 'bye');
+    await tick();
+
+    /* 7-8) DO 재기동(유휴 후 깸) 후에도 서버 지갑이 복원된다 */
+    const doS2 = new RoomDurableObject(new MockCtx(sharedS), {});
+    await doS2.ready();
+    const wsR = new FakeWs('restart'); doS2.acceptSocket(wsR, '198.51.100.36');
+    wsR.receive({ type: 'walletGet', wallet: W3 });
+    const rMsg = wsR.ofType('wallet').slice(-1)[0];
+    check('DO P0: 재기동 후에도 지갑 복원 (W3: money 10,000,000 · 무료 충전 3회 사용 → freeLeft 0)',
+      !!rMsg && rMsg.money === 10000000 && rMsg.freeLeft === 0, rMsg);
+    wsR.receive({ type: 'walletGet', wallet: W1 });
+    check('DO P0: 재기동 후 W1 지갑도 복원 (7,777,777)', (wsR.ofType('wallet').slice(-1)[0] || {}).money === 7777777, wsR.ofType('wallet').slice(-1)[0]);
+
+    /* 7-9) 30일 미사용 지갑은 스윕에서 정리 (사용 중인 방 지갑은 유지) */
+    const W4 = '9d'.repeat(16);
+    wsR.receive({ type: 'walletGet', wallet: W4 });   // 새 지갑 W4 (방에 없음) — doS2 지갑으로 생성
+    await tick();
+    doS2.wallets.get(W4).updatedAt = Date.now() - 31 * 24 * 60 * 60 * 1000;
+    await tick();
+    doS2.sweep();
+    await tick();
+    check('DO P0: 30일 지난 미사용 지갑은 sweep 에서 삭제 · 저장소 키도 삭제', !doS2.wallets.has(W4) && !sharedS.has('wallet:' + W4), { wallet: doS2.wallets.has(W4), stored: sharedS.has('wallet:' + W4) });
+    check('DO P0: 최근 사용한 지갑(W1·W3)은 유지', doS2.wallets.has(W1) && doS2.wallets.has(W3));
+
+    wsR.close(1000, 'bye');
+    await tick(10);
+    for (const d of [doS, doS2]) { if (d._sweepTimer) { clearInterval(d._sweepTimer); d._sweepTimer = null; } }
+  }
 
   console.log(`\n=== CLOUDFLARE PORT TESTS: ${pass}/${pass + fail} PASS, ${fail} FAIL ===`);
   if (fail) { console.log('FAILED: ' + fails.join(' | ')); process.exit(1); }

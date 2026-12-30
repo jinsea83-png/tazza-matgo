@@ -36,7 +36,7 @@
       <div class="hero-ornament" aria-hidden="true"><i></i><span>◆</span><i></i></div>
 
       <main class="sb-main">
-        <!-- 내 보유 판돈 (localStorage 저장 · 최초 1,000만 냥 · 정산/충전마다 자동 저장) -->
+        <!-- 내 보유 판돈 (서버 지갑이 발급·보관 · 최초 1,000만 냥 · 정산/충전마다 서버 응답으로 갱신) -->
         <div class="sb-wallet" id="sbWallet">
           <span class="w-ico">🪙</span>
           <span class="w-label">내 보유 판돈</span>
@@ -135,7 +135,7 @@
 
 <div id="settleLayer" class="layer"></div>
 
-<!-- 수익화 자리: 전면 광고 (AD_ENABLED=false 기본 비노출) -->
+<!-- 수익화: 전면 광고 (AD_ENABLED=false 기본 비노출 · PAY_ENABLED=false 판매 비노출) -->
 <div id="adLayer" class="layer"></div>
 
 <!-- 고급 / 직접 입장 모달 (방 코드 입력은 여기에만) -->
@@ -188,7 +188,7 @@
           <button class="set-link-btn help" data-act="open-help">📖 규칙·도움말 보기</button>
         </div>
       </div>
-      <!-- 수익화 자리: 광고 제거 버튼 (AD_ENABLED=false 이면 숨김 · 결제 SDK 미연동) -->
+      <!-- 수익화: 광고 제거 (AD_ENABLED=false · PAY_ENABLED=false 이면 숨김 · 결제 SDK 미연동) -->
       <div class="set-card" id="adCard" hidden>
         <div class="set-title">◆ 광고</div>
         <div class="set-item-row">
