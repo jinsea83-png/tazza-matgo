@@ -235,16 +235,29 @@ async function main() {
   check('DO: 패 비공개 — 방장 손패 키가 손님 스냅샷·이벤트에 없음', leakedToB.length === 0 && leakB.length === 0 && leakA.length === 0, { leakedToB: leakedToB.length, leakB, leakA });
   check('DO: start 후 대기실 메타 삭제 (제너레이터 상태는 영속 불가)', !shared.has('room:' + code));
 
-  /* 대국 액션: 차례인 쪽이 손패 1장 내기 */
-  const turn = stA.turn;
-  const turnWs = turn === 0 ? wsA2 : wsB, turnSt = turn === 0 ? stA : stB;
-  const playKey = turnSt.myHand.find(k => { const c = esmEngine.CARD_BY_KEY[k]; return c && !c.bonus; }) || turnSt.myHand[0];
-  wsA2.clear(); wsB.clear();
-  turnWs.receive({ type: 'action', action: { act: 'play', key: playKey } });
-  const afterTurn = turnWs.ofType('update')[0];
-  const otherWs = turn === 0 ? wsB : wsA2;
-  const afterOther = otherWs.ofType('update')[0];
-  check('DO: action(play) → 양쪽에 update 이벤트(손패 감소 또는 입력 대기)', !!afterTurn && !!afterOther && (afterTurn.state.myHand.length === 9 || afterTurn.pending) && afterOther.state.oppHandCount <= 9, afterTurn && { hand: afterTurn.state.myHand.length, pending: afterTurn.pending });
+  /* 대국 액션: 차례인 쪽이 손패 1장 내기 — 단, 무작위 배분이 총통(같은 월 4장)이면 딜 직후 이미 정산(roundOver)이라 낼 차례가 없다 */
+  if (stA.roundOver && stB.roundOver) {
+    check('DO: 총통(손패 같은 월 4장) → 딜 직후 양쪽 즉시 정산(roundOver · settlement) · 낼 차례 없음(pending null)',
+      stA.roundOver && stB.roundOver && !!stA.settlement && !!stB.settlement && updA.pending === null && updB.pending === null,
+      { settlement: stA.settlement && stA.settlement.win });
+  } else {
+    const turn = stA.turn;
+    const turnWs = turn === 0 ? wsA2 : wsB, turnSt = turn === 0 ? stA : stB;
+    const playKey = turnSt.myHand.find(k => { const c = esmEngine.CARD_BY_KEY[k]; return c && !c.bonus; }) || turnSt.myHand[0];
+    wsA2.clear(); wsB.clear();
+    turnWs.receive({ type: 'action', action: { act: 'play', key: playKey } });
+    const afterTurn = turnWs.ofType('update')[0];
+    const otherWs = turn === 0 ? wsB : wsA2;
+    const afterOther = otherWs.ofType('update')[0];
+    // 무작위 배분에 따라 정상적으로 갈리는 갈래:
+    //  - 같은 월 3장 → 흔들기 확인(shake) 대기(손패 10장 유지 · 상대 손패 그대로)
+    //  - 폭탄(손패 3장+바닥 1장) → 3장 소진 후 폭탄 패 2장 보충(손패 9장) · 상대 손패 그대로
+    const shookWait = !!(afterTurn && afterTurn.pending && afterTurn.pending.type === 'shake');
+    const bombPlayed = !!(afterTurn && Array.isArray(afterTurn.events) && afterTurn.events.some(e => e && e.t === 'bombPlay'));
+    const playHandled = !!afterTurn && (afterTurn.state.myHand.length === 9 || afterTurn.pending || bombPlayed);
+    const oppSaw = !!afterOther && (afterOther.state.oppHandCount <= 9 || afterTurn.pending);
+    check('DO: action(play) → 양쪽에 update 이벤트(손패 감소 또는 입력 대기)', playHandled && oppSaw, afterTurn && { hand: afterTurn.state.myHand.length, pending: afterTurn.pending, bombPlayed, shookWait });
+  }
 
   /* 대국 중 leave → 상대 opponentLeft · 방 삭제 */
   wsB.receive({ type: 'leave' });
