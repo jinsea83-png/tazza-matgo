@@ -17,6 +17,8 @@
      · 정리(TTL): 대기실 30분 무연결 · 대국 2시간 무연결 → 삭제.
        접속이 있는 동안은 2초 스윕 타이머(engine.tick 국진 자동 해제 + TTL 정리),
        접속이 모두 끊기면 타이머를 멈추고 ctx.storage.setAlarm 으로만 깨워 정리한다.
+     · 보안: 방 코드 6자리 + 방마다 16바이트(hex 32자) 비밀 초대 토큰 · 상수시간 비교 ·
+       IP당 joinRoom/peekRoom//api/room/:code 실패 10회/10분 → 10분 차단(HTTP 429 + Retry-After).
    ============================================================ */
 import * as engine from './engine.mjs';
 
@@ -25,14 +27,63 @@ const WAIT_IDLE_MS = 30 * 60 * 1000;      // 대기실: 30분 이상 아무도 �
 const PLAY_IDLE_MS = 2 * 60 * 60 * 1000;  // 대국 중: 2시간 이상 전원 끊김 → 삭제 (server.js 와 동일)
 const SWEEP_MS = 2000;                    // server.js 의 setInterval 주기와 동일
 const RATE_LIMIT_PER_SEC = 30;            // 초당 30개 초과 무시 (server.js chatGuard 와 동일)
+const CODE_LEN = 6;
+const TOKEN_BYTES = 16;                   // 16바이트 = hex 32자
+const FAIL_LIMIT = 10;                    // 실패 허용 횟수 (이 횟수에 도달하면 차단)
+const FAIL_WINDOW_MS = 10 * 60 * 1000;    // 10분 누적
+const FAIL_BLOCK_MS = 10 * 60 * 1000;     // 10분 임시 차단
 
-function json(data, status = 200) {
-  return new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+function json(data, status = 200, extraHeaders) {
+  const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
+  if (extraHeaders) Object.assign(headers, extraHeaders);
+  return new Response(JSON.stringify(data), { status, headers });
 }
 function randToken() {
-  const b = new Uint8Array(16); crypto.getRandomValues(b);
+  const b = new Uint8Array(TOKEN_BYTES); crypto.getRandomValues(b);
   let s = ''; for (const x of b) s += x.toString(16).padStart(2, '0');
   return s;
+}
+/* 100000~999999 범위의 암호학적 난수 6자리 코드 */
+function randInt(min, max) {
+  const range = max - min + 1;
+  const buf = new Uint32Array(1);
+  const limit = Math.floor(0x100000000 / range) * range;
+  let x;
+  do { crypto.getRandomValues(buf); x = buf[0]; } while (x >= limit);
+  return min + (x % range);
+}
+function normCode(raw) { return String(raw == null ? '' : raw).replace(/\D/g, '').slice(0, CODE_LEN); }
+/* 상수시간 문자열 비교 — 길이가 달라도 끝까지 XOR 누적해 조기 반환하지 않는다 */
+function safeEqualStr(a, b) {
+  a = String(a == null ? '' : a); b = String(b == null ? '' : b);
+  const al = a.length, bl = b.length;
+  const n = Math.max(al, bl);
+  let diff = al ^ bl;
+  for (let i = 0; i < n; i++) {
+    diff |= (i < al ? a.charCodeAt(i) : 0) ^ (i < bl ? b.charCodeAt(i) : 0);
+  }
+  return diff === 0 && al > 0;
+}
+/* Cloudflare Workers: CF-Connecting-IP(신뢰 헤더) 우선 · 워커가 붙인 x-tazza-client-ip · X-Forwarded-For 마지막 값 */
+function ipFromRequest(request) {
+  try {
+    const h = request.headers;
+    const xff = String(h.get('x-forwarded-for') || '').split(',').map(s => s.trim()).filter(Boolean);
+    let raw = h.get('cf-connecting-ip') || h.get('x-tazza-client-ip') || (xff.length ? xff[xff.length - 1] : '') || '';
+    raw = String(raw || '').trim();
+    if (raw.startsWith('::ffff:')) raw = raw.slice(7);
+    return raw || 'unknown';
+  } catch (e) { return 'unknown'; }
+}
+function rateLimitMessage(secs) {
+  const s = Math.max(1, Math.ceil(Number(secs) || 0));
+  return s >= 60 ? ('시도가 너무 많아요 · ' + Math.ceil(s / 60) + '분 뒤에 다시 시도해 주세요') : ('시도가 너무 많아요 · ' + s + '초 뒤에 다시 시도해 주세요');
+}
+/* 각자 본인에게만 내려보내는 값 — 방장에게만 초대 토큰(inviteToken)을 함께 준다 */
+function youPayload(room, p) {
+  const y = { seat: p.seat, name: p.name, token: p.token };
+  if (p.seat === 0 && room && room.inviteToken) y.inviteToken = room.inviteToken;
+  return y;
 }
 function cleanName(s, dflt) {
   const v = String(s == null ? '' : s).replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 10);
@@ -80,6 +131,7 @@ export class RoomDurableObject {
     this.sockets = new Map();        // ws -> { code, token } (bind 된 소켓)
     this.wsMeta = new Map();         // ws -> { rate } (bind 전 소켓 포함)
     this.openSockets = new Set();    // 연결 유지 중인 모든 ws
+    this.ipGuard = new Map();        // ip -> { fails: number[], blockedUntil: number }
     this._sweepTimer = null;
     this._alarmArmed = false;
     this._loaded = false;
@@ -101,7 +153,7 @@ export class RoomDurableObject {
     for (const [, meta] of map) {
       if (!meta || !meta.code || this.rooms.has(meta.code)) continue;
       const r = {
-        code: meta.code, createdAt: meta.createdAt || Date.now(), updatedAt: meta.updatedAt || Date.now(),
+        code: meta.code, inviteToken: meta.inviteToken || randToken(), createdAt: meta.createdAt || Date.now(), updatedAt: meta.updatedAt || Date.now(),
         status: 'waiting', ante: meta.ante, startMoney: meta.startMoney, pointValue: meta.pointValue, allowItems: meta.allowItems !== false,
         players: (meta.players || []).map(p => ({ token: p.token, name: p.name, seat: p.seat, ws: null, connected: false, money: p.money, free: p.free || null })),
         g: null
@@ -113,7 +165,7 @@ export class RoomDurableObject {
   persistRoom(room) {
     if (!room || room.status !== 'waiting') return Promise.resolve();
     const meta = {
-      code: room.code, createdAt: room.createdAt, updatedAt: room.updatedAt, ante: room.ante, startMoney: room.startMoney,
+      code: room.code, inviteToken: room.inviteToken, createdAt: room.createdAt, updatedAt: room.updatedAt, ante: room.ante, startMoney: room.startMoney,
       pointValue: room.pointValue, allowItems: room.allowItems,
       players: room.players.map(p => ({ token: p.token, name: p.name, seat: p.seat, money: p.money, free: p.free || null }))
     };
@@ -123,25 +175,70 @@ export class RoomDurableObject {
     try { return Promise.resolve(this.ctx.storage.delete(ROOM_KEY_PREFIX + code)).catch(() => { }); } catch (e) { return Promise.resolve(); }
   }
 
+  /* ---------------- IP 실패 차단 (실패 10회 / 10분 → 10분 차단) ---------------- */
+  guardEntry(ip, now) {
+    let g = this.ipGuard.get(ip);
+    if (!g) { g = { fails: [], blockedUntil: 0 }; this.ipGuard.set(ip, g); }
+    if (g.blockedUntil && now >= g.blockedUntil) { g.blockedUntil = 0; g.fails = []; }
+    if (g.fails.length) g.fails = g.fails.filter(t => now - t < FAIL_WINDOW_MS);
+    return g;
+  }
+  blockedFor(ip, now = Date.now()) {
+    const g = this.guardEntry(ip, now);
+    return g.blockedUntil > now ? Math.max(1, Math.ceil((g.blockedUntil - now) / 1000)) : 0;
+  }
+  recordFailure(ip, now = Date.now()) {
+    const g = this.guardEntry(ip, now);
+    g.fails.push(now);
+    if (g.fails.length >= FAIL_LIMIT) { g.blockedUntil = now + FAIL_BLOCK_MS; return Math.max(1, Math.ceil(FAIL_BLOCK_MS / 1000)); }
+    return 0;
+  }
+  pruneIpGuard(now = Date.now()) {
+    for (const [ip, g] of this.ipGuard) {
+      if (g.blockedUntil > now) continue;
+      if (g.blockedUntil) { g.blockedUntil = 0; g.fails = []; }
+      g.fails = g.fails.filter(t => now - t < FAIL_WINDOW_MS);
+      if (!g.fails.length) this.ipGuard.delete(ip);
+    }
+  }
+  rateLimitResponse(secs) {
+    return json({ ok: false, code: 'RATE_LIMITED', error: 'RATE_LIMITED', message: rateLimitMessage(secs), retryAfter: secs },
+      429, { 'Retry-After': String(secs) });
+  }
+
   /* ---------------- HTTP ---------------- */
   async fetch(request) {
     await this.ready();
     const url = new URL(request.url);
     const p = url.pathname;
+    const ip = ipFromRequest(request);
     if (p === '/ws') {
       const up = String(request.headers.get('Upgrade') || '').toLowerCase();
       if (up !== 'websocket') return json({ ok: false, error: 'expected websocket upgrade' }, 426);
+      const secs = this.blockedFor(ip);
+      if (secs) return this.rateLimitResponse(secs);   // 차단된 IP 는 업그레이드 거절(HTTP 429 + Retry-After)
       if (typeof WebSocketPair === 'undefined') return json({ ok: false, error: 'websocket not available in this runtime' }, 500);
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
-      this.acceptSocket(server);
+      this.acceptSocket(server, ip);
       return new Response(null, { status: 101, webSocket: client });
     }
     if (p === '/api/health') return json({ ok: true });
     if (p.startsWith('/api/room/')) {
-      const code = String(p.slice('/api/room/'.length) || '').replace(/\D/g, '').slice(0, 4);
-      const info = roomInfo(this.rooms.get(code));
-      return json(info, info.exists ? 200 : 404);
+      const now = Date.now();
+      const blocked = this.blockedFor(ip, now);
+      if (blocked) return this.rateLimitResponse(blocked);
+      const code = normCode(p.slice('/api/room/'.length) || '');
+      const r = this.rooms.get(code);
+      const token = String(url.searchParams.get('t') || url.searchParams.get('token') || '').trim();
+      const ok = !!(r && code.length === CODE_LEN && r.inviteToken && safeEqualStr(token, r.inviteToken));
+      if (!ok) {
+        const secs = this.recordFailure(ip, now);
+        if (secs) return this.rateLimitResponse(secs);
+        // 토큰 누락/불일치/없는 방 모두 같은 응답(방 상세정보 비노출)
+        return json({ ok: false, exists: false }, 404);
+      }
+      return json(roomInfo(r), 200);
     }
     if (p === '/api/stats') {
       let playing = 0, waiting = 0;
@@ -152,11 +249,11 @@ export class RoomDurableObject {
   }
 
   /* ---------------- WebSocket ---------------- */
-  acceptSocket(ws) {
+  acceptSocket(ws, ip) {
     // Cloudflare Workers 서버 WebSocket (일반 accept · 하이버네이션 미사용: engine 제너레이터 상태 유지)
     if (typeof ws.accept === 'function') ws.accept();
     this.openSockets.add(ws);
-    this.wsMeta.set(ws, { rate: { t: Date.now(), n: 0 } });
+    this.wsMeta.set(ws, { rate: { t: Date.now(), n: 0 }, ip: ip || 'unknown' });
     ws.addEventListener('message', (ev) => this.onSocketMessage(ws, ev.data));
     ws.addEventListener('close', () => this.onClose(ws));
     ws.addEventListener('error', () => { });
@@ -185,7 +282,7 @@ export class RoomDurableObject {
     try { ws.send(JSON.stringify(obj)); } catch (e) { /* ignore */ }
   }
   bind(ws, room, player) {
-    const meta = this.wsMeta.get(ws) || { rate: { t: Date.now(), n: 0 } };
+    const meta = this.wsMeta.get(ws) || { rate: { t: Date.now(), n: 0 }, ip: 'unknown' };
     this.wsMeta.set(ws, meta);
     if (player.ws && player.ws !== ws) {
       const old = player.ws;
@@ -199,8 +296,8 @@ export class RoomDurableObject {
   }
   broadcastRoom(room) {
     for (const p of room.players) {
-      // you.token 은 각자 본인 소켓에만 내려보낸다(재접속 복구용 · 상대에게는 절대 전달하지 않음)
-      this.send(p.ws, { type: 'room', room: roomPublic(room), you: { seat: p.seat, name: p.name, token: p.token } });
+      // you.token(플레이어 토큰) · you.inviteToken(방장 전용)은 각자 본인 소켓에만 내려보낸다
+      this.send(p.ws, { type: 'room', room: roomPublic(room), you: youPayload(room, p) });
     }
   }
   /* 이벤트 배치를 받는 사람별로 비밀을 지워 전송한다 */
@@ -222,9 +319,9 @@ export class RoomDurableObject {
     this.send(ws, { type: 'update', events: [], state: engine.snapshotFor(room, seat), pending: engine.pendingFor(room, seat) });
   }
 
-  code4() {
+  code6() {
     for (let i = 0; i < 500; i++) {
-      const c = String(Math.floor(1000 + Math.random() * 9000));
+      const c = String(randInt(100000, 999999));
       if (!this.rooms.has(c)) return c;
     }
     throw new Error('no free room code');
@@ -237,11 +334,26 @@ export class RoomDurableObject {
     const room = b ? this.rooms.get(b.code) : null;
     const me = room ? room.players.find(p => p.token === b.token) : null;
 
+    const ip = (this.wsMeta.get(ws) || {}).ip || 'unknown';
+
     switch (type) {
-      /* ---- 대기실 정보 조회 (입장 코드 확인용) ---- */
+      /* ---- 대기실 정보 조회 (입장 코드 + 비밀 토큰 일치 시에만 정보 반환) ---- */
       case 'peekRoom': {
-        const code = String(msg.code || '').replace(/\D/g, '').slice(0, 4);
-        this.send(ws, Object.assign({ type: 'roomInfo', code }, roomInfo(this.rooms.get(code))));
+        const now = Date.now();
+        const secs0 = this.blockedFor(ip, now);
+        if (secs0) { this.send(ws, { type: 'error', code: 'RATE_LIMITED', message: rateLimitMessage(secs0), retryAfter: secs0 }); return; }
+        const code = normCode(msg.code);
+        const r = this.rooms.get(code);
+        const tok = String(msg.t == null ? '' : msg.t).trim();
+        const ok = !!(r && code.length === CODE_LEN && r.inviteToken && safeEqualStr(tok, r.inviteToken));
+        if (!ok) {
+          const secs = this.recordFailure(ip, now);
+          if (secs) { this.send(ws, { type: 'error', code: 'RATE_LIMITED', message: rateLimitMessage(secs), retryAfter: secs }); return; }
+          // 토큰 누락/불일치/없는 방 모두 같은 응답(방 상세정보 비노출)
+          this.send(ws, { type: 'roomInfo', code, ok: false, exists: false });
+          return;
+        }
+        this.send(ws, Object.assign({ type: 'roomInfo', code }, roomInfo(r)));
         return;
       }
 
@@ -252,7 +364,7 @@ export class RoomDurableObject {
         if (money === 0) { this.send(ws, { type: 'error', code: 'BROKE', message: '보유 판돈이 0냥이에요 · 무료 충전 후 다시 시도해 주세요' }); return; }
         const start = engine.START_MONEY;
         const r = {
-          code: this.code4(), createdAt: Date.now(), updatedAt: Date.now(), status: 'waiting',
+          code: this.code6(), inviteToken: randToken(), createdAt: Date.now(), updatedAt: Date.now(), status: 'waiting',
           ante: start, startMoney: start, pointValue: engine.POINT_VALUE, allowItems: true,
           players: [], g: null
         };
@@ -261,25 +373,40 @@ export class RoomDurableObject {
           money: money == null ? start : money, free: initFree(msg.freeUsed)
         };
         r.players.push(host); this.rooms.set(r.code, r); this.bind(ws, r, host);
-        this.send(ws, { type: 'room', room: roomPublic(r), you: { seat: 0, token: host.token, name: host.name }, created: true });
+        this.send(ws, { type: 'room', room: roomPublic(r), you: youPayload(r, host), created: true });
         this.persistRoom(r);
         this.scheduleAlarm();
         return;
       }
 
-      /* ---- 방 입장 (초대 링크 ?room=XXXX 즉시 자동 입장 / 코드 입력) ---- */
+      /* ---- 방 입장 (초대 링크 ?room=6자리&t=토큰 즉시 자동 입장) · 토큰 필수 ---- */
       case 'joinRoom': {
-        const code = String(msg.code || '').replace(/\D/g, '').slice(0, 4);
+        const now = Date.now();
+        const secs0 = this.blockedFor(ip, now);
+        if (secs0) { this.send(ws, { type: 'error', code: 'RATE_LIMITED', message: rateLimitMessage(secs0), retryAfter: secs0 }); return; }
+        // 다른 방(로비 사전 생성 방 포함)에 붙어 있었다면 먼저 정리
+        if (room && me) this.handleLeave(ws, room, me, true);
+        const code = normCode(msg.code);
         const r = this.rooms.get(code);
-        if (!r) { this.send(ws, { type: 'error', code: 'ROOM_NOT_FOUND', message: '입장 코드 ' + (code || '') + '인 방을 찾을 수 없어요' }); return; }
-        // 같은 token 으로 재입장(새로고침 등)
-        const again = msg.token ? r.players.find(p => p.token === msg.token) : null;
+        // 같은 플레이어 토큰으로 재입장(새로고침 등) — 본인 자리 복구
+        let again = null;
+        if (r && msg.token) { for (const p of r.players) { if (safeEqualStr(msg.token, p.token)) { again = p; break; } } }
         if (again) {
           this.bind(ws, r, again);
           const peer = peerOf(r, again);
           if (peer) this.send(peer.ws, { type: 'peer', connected: true, name: again.name });
-          if (r.status === 'waiting') this.send(ws, { type: 'room', room: roomPublic(r), you: { seat: again.seat, token: again.token, name: again.name } });
+          if (r.status === 'waiting') this.send(ws, { type: 'room', room: roomPublic(r), you: youPayload(r, again) });
           else this.sendState(ws, r, again.seat);
+          return;
+        }
+        // 새 손님 입장은 방 비밀 토큰(초대 링크의 t)이 일치해야만 허용
+        const invite = String(msg.t == null ? '' : msg.t).trim();
+        const tokenOk = !!(r && code.length === CODE_LEN && r.inviteToken && safeEqualStr(invite, r.inviteToken));
+        if (!r || !tokenOk) {
+          const secs = this.recordFailure(ip, now);
+          if (secs) { this.send(ws, { type: 'error', code: 'RATE_LIMITED', message: rateLimitMessage(secs), retryAfter: secs }); return; }
+          // 토큰 누락/불일치/없는 방 모두 같은 메시지(방 존재 여부·상세정보 비노출 · 토큰 미노출)
+          this.send(ws, { type: 'error', code: 'ROOM_NOT_FOUND', message: '입장 코드 ' + (code || '') + '인 방을 찾을 수 없어요 · 초대 링크를 다시 확인해 주세요' });
           return;
         }
         if (r.status !== 'waiting') { this.send(ws, { type: 'error', code: 'IN_PROGRESS', message: '이미 게임이 시작된 방이에요' }); return; }
@@ -321,17 +448,18 @@ export class RoomDurableObject {
         return;
       }
 
-      /* ---- 재접속 (새로고침·일시 끊김) ---- */
+      /* ---- 재접속 (새로고침·일시 끊김) — 본인 플레이어 토큰 일치 시에만 ---- */
       case 'rejoin': {
-        const code = String(msg.code || '').replace(/\D/g, '').slice(0, 4);
+        const code = normCode(msg.code);
         const r = this.rooms.get(code);
-        const p = r && msg.token ? r.players.find(x => x.token === msg.token) : null;
-        if (!r || !p) { this.send(ws, { type: 'rejoinFail', code: msg.code || '' }); return; }
+        let p = null;
+        if (r && msg.token) { for (const x of r.players) { if (safeEqualStr(msg.token, x.token)) { p = x; break; } } }
+        if (!r || !p) { this.send(ws, { type: 'rejoinFail', code: code || '' }); return; }
         this.bind(ws, r, p);
         const peer = peerOf(r, p);
         if (peer) this.send(peer.ws, { type: 'peer', connected: true, name: p.name });
         if (r.status === 'waiting') {
-          this.send(ws, { type: 'room', room: roomPublic(r), you: { seat: p.seat, token: p.token, name: p.name }, rejoined: true });
+          this.send(ws, { type: 'room', room: roomPublic(r), you: youPayload(r, p), rejoined: true });
         } else {
           const seat = p.seat;
           this.send(ws, {
@@ -421,6 +549,7 @@ export class RoomDurableObject {
 
   /* ---------------- 주기 작업: 국진 대기 자동 해제 · 방 청소 (server.js SWEEP_MS 루프와 동일) ---------------- */
   sweep(now = Date.now()) {
+    this.pruneIpGuard(now);   // IP 실패 기록·만료 차단 정리
     let removed = 0;
     for (const room of [...this.rooms.values()]) {
       if (room.status === 'playing' && room.g) {

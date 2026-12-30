@@ -9,12 +9,12 @@ src/worker.js            진입점: /api/health 즉시 응답 · /api/*·/ws →
 src/room-do.js           RoomDurableObject: 방 생성/입장/동기화/나가기/TTL(30분·2시간) 알람 정리
 src/engine.mjs           ../engine.js 의 ESM 변환본 (scripts/sync-engine.mjs 로 생성 · 룰 코드 동일)
 scripts/sync-engine.mjs  engine.js → engine.mjs 재생성
-test/room_do.test.mjs    Node 목 테스트 43개
+test/room_do.test.mjs    Node 목 테스트 64개 (6자리 코드·초대 토큰·IP 실패 차단 포함)
 ```
 
 ```bash
 node cloudflare/scripts/sync-engine.mjs     # (engine.js 를 고쳤을 때만)
-node cloudflare/test/room_do.test.mjs        # 43/43 PASS (wrangler 불필요)
+node cloudflare/test/room_do.test.mjs        # 64/64 PASS (wrangler 불필요)
 
 cd cloudflare
 npm install

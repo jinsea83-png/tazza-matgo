@@ -2,8 +2,10 @@
    타짜의 한판 (19+) — 2인 전용 · 어르신 초간단 웹 멀티플레이 클라이언트
    - 로비: 큰 이름 1칸(localStorage 자동 저장) · 중심 큰 버튼 2개 [🎮 새 판 만들기] · [💬 카톡으로 초대하기]
    - 방 코드 입력은 [⚙ 고급 / 직접 입장] 모달에만 (평소 숨김)
-   - 초대 링크(?room=XXXX): 로비를 거치지 않고 저장된 이름(없으면 '손님')으로 즉시 입장 · 방이 없으면 안내 + 새 판 유도
-   - 대기실: 큰 4자리 코드 · 아주 큰 [💬 카톡으로 초대하기] · [🔗 초대 링크 복사] · 손님 자동 준비 · 큰 [▶ 게임 시작]
+   - 초대 링크(?room=6자리&t=비밀토큰): 로비를 거치지 않고 토큰 입력 없이 저장된 이름(없으면 '손님')으로 즉시 입장
+     · 토큰 누락/불일치 시 방 정보 비노출 · 직접 입장 모달은 초대 링크 붙여넣기 또는 6자리 코드+토큰 입력 모두 지원
+   - 로비에서 미리 방을 하나 만들어 두어(pre-room) [💬 카톡으로 초대하기] 클릭 순간 동기적으로 Kakao.Share.sendDefault 호출
+   - 대기실: 큰 6자리 코드 · 아주 큰 [💬 카톡으로 초대하기] · [🔗 초대 링크 복사] · 손님 자동 준비 · 큰 [▶ 게임 시작]
    - 캐릭터·아바타 없음 · 2인 실시간 맞고 전용
    - 서버가 보내는 이벤트 배치(events + 스냅샷)를 1단계와 같은 애니메이션·사운드로 재생
    - 패 비공개: 서버가 자기 손패(myHand)만 내려줌 · 상대는 장수(oppHandCount)만
@@ -20,16 +22,37 @@
   const FREE_MAX = 3;
   const ML = { name: '', money: DEFAULT_MONEY, code: '' };
   const O = {
-    seat: 0, code: null, token: null, room: null, screen: 'lobby',
+    seat: 0, code: null, token: null, inviteToken: null, room: null, screen: 'lobby',
+    preRoom: null, preRoomPending: false, enterOnRoom: false,
     queue: [], draining: false, pending: null, state: null,
     peekWaiters: {}, eatenSeat: 0, opponentConnected: true, reconnectTimer: null, _leaving: false,
-    lastCopied: '', urlRoom: '', joinPending: null, _rejoinTries: 0, _autoJoinTried: false,
+    lastCopied: '', urlRoom: '', urlToken: '', joinPending: null, _rejoinTries: 0, _autoJoinTried: false,
     joinError: '', pendingShare: false, _sharing: false, autoJoinError: false, rawRoomParam: ''
   };
 
   /* ---------------- 유틸 ---------------- */
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])); }
-  function inviteUrl(code) { return location.origin + location.pathname + '?room=' + code; }
+  /* 초대 링크: ?room=<6자리>&t=<방 비밀 토큰> — 카톡·복사·OS공유 모두 같은 포맷 */
+  function inviteUrl(code) { return location.origin + location.pathname + '?room=' + code + (O.inviteToken ? '&t=' + encodeURIComponent(O.inviteToken) : ''); }
+  /* 붙여넣은 초대 링크/토큰/코드 문자열에서 room(6자리)·t(32자+ hex) 추출 */
+  function parseInviteText(raw) {
+    const s = String(raw == null ? '' : raw).trim();
+    if (!s) return null;
+    if (/[?&]room=|^https?:\/\//i.test(s)) {
+      try {
+        const u = new URL(s, location.origin);
+        const room = String(u.searchParams.get('room') || '').replace(/\D/g, '').slice(0, 6);
+        const token = String(u.searchParams.get('t') || '').trim();
+        if (room || token) return { room, token };
+      } catch (e) { }
+      const mr = s.match(/[?&]room=(\d{1,6})/i); const mt = s.match(/[?&](?:t|token)=([0-9a-fA-F]+)/i);
+      if (mr || mt) return { room: mr ? mr[1].slice(0, 6) : '', token: mt ? mt[1] : '' };
+    }
+    if (/^[0-9a-fA-F]{32,}$/.test(s)) return { room: '', token: s };
+    if (/^\d{6}$/.test(s)) return { room: s, token: '' };
+    return null;
+  }
+  function isInviteToken(v) { return /^[0-9a-fA-F]{32,}$/.test(String(v || '').trim()); }
   function cardOf(k) {
     if (!k) return null;
     let c = CARD_BY_KEY[k];
@@ -117,6 +140,16 @@
         if (!O.code || !O.token || O.screen === 'lobby') return;
         ensureSocket().then(() => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'rejoin', code: O.code, token: O.token })); else onSocketClose(sock); }).catch(() => onSocketClose(sock));
       }, 1200);
+    } else if (O.preRoom && O.preRoom.code && O.preRoom.token && O.screen === 'lobby') {
+      // 로비에서 미리 만들어 둔 방(사전 생성)에 조용히 다시 붙어 둔다
+      clearTimeout(O.reconnectTimer);
+      O.reconnectTimer = setTimeout(() => {
+        if (!O.preRoom || O.screen !== 'lobby') return;
+        ensureSocket().then(() => {
+          if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'rejoin', code: O.preRoom.code, token: O.preRoom.token }));
+          else onSocketClose(sock);
+        }).catch(() => onSocketClose(sock));
+      }, 1200);
     }
   }
 
@@ -155,6 +188,7 @@
   function friendlyInviteError(m, code) {
     const msg = String((m && m.message) || '');
     const c = code ? '초대 코드 ' + code + '인 방을 찾을 수 없어요' : '초대받은 방을 찾을 수 없어요';
+    if (m && m.code === 'RATE_LIMITED') return msg || '시도가 너무 많아요 · 잠시 후 다시 시도해 주세요';
     if (m && (m.code === 'ROOM_NOT_FOUND' || /찾을 수 없/.test(msg))) return c + ' · 방장이 나갔거나 새 판이 됐어요. [🎮 새 판 만들기]로 친구를 초대해 보세요!';
     if (m && m.code === 'ROOM_FULL') return '방이 이미 가득 찼어요 · [🎮 새 판 만들기]로 새 판을 열어 친구를 초대해 보세요!';
     if (m && m.code === 'IN_PROGRESS') return '이미 게임이 시작된 방이에요 · [🎮 새 판 만들기]로 새 판을 열어 친구를 초대해 보세요!';
@@ -170,11 +204,29 @@
         break;
       }
       case 'room': {
+        // 로비에서 미리 만들어 둔 방(사전 생성) 응답이면 화면을 바꾸지 않고 조용히 보관
+        const pr = O.preRoom;
+        const preReply = O.screen === 'lobby' && !O.enterOnRoom && (
+          (O.preRoomPending && m.created) || (pr && m.room.code === pr.code)
+        );
+        if (preReply) {
+          O.preRoomPending = false;
+          O.preRoom = {
+            code: m.room.code,
+            inviteToken: (m.you && m.you.inviteToken) || (pr ? pr.inviteToken : ''),
+            token: (m.you && m.you.token) || (pr ? pr.token : ''),
+            room: m.room
+          };
+          break;
+        }
+        O.preRoomPending = false; O.enterOnRoom = false; O.preRoom = null;
         O.room = m.room; O.code = m.room.code; O.opponentConnected = true; ML.code = m.room.code;
         O.urlRoom = m.room.code;   // 재접속 실패 시 현재 방 기준으로만 새 입장을 시도
         O.joinPending = null; O.joinError = ''; hideAutoJoin();
         if (m.you && m.you.token) { O.token = m.you.token; O.seat = m.you.seat; saveSession(); }
         else if (m.you) { O.seat = m.you.seat; }
+        if (m.you && m.you.inviteToken) O.inviteToken = m.you.inviteToken;
+        else if (m.you && m.you.seat !== 0) O.inviteToken = null;   // 손님은 초대 토큰을 받지 않는다
         // 서버가 반영한 내 보유 판돈을 기기에 그대로 동기화
         const meP = (m.room.players || []).find(p => p.seat === O.seat);
         if (meP && typeof meP.money === 'number' && meP.money !== ML.money) saveMoney(meP.money);
@@ -217,7 +269,7 @@
           O._rejoinTries = 0;
           clearSession(); O.code = null; O.token = null;
           // 초대 링크로 들어온 경우라면 저장된 이름(없으면 손님)으로 새 손님 입장을 한 번 시도
-          if (O.urlRoom && O.urlRoom.length === 4 && !O._autoJoinTried) { attemptAutoJoin(O.urlRoom); }
+          if (O.urlRoom && O.urlRoom.length === 6 && O.urlToken && !O._autoJoinTried) { attemptAutoJoin(O.urlRoom, O.urlToken); }
           else returnToLobby('multi', '방이 종료되어 로비로 돌아왔어요');
         }
         break;
@@ -227,16 +279,21 @@
         const inviteCode = O.joinPending && O.joinPending.code;
         if (O.pendingShare) { O.pendingShare = false; setKakaoBtnBusy(false); }
         if (O.joinPending) {
+          const wasManual = O.joinPending.mode === 'manual';
           O.joinPending = null;
           if (wasInvite && (!m.code || m.code !== 'BROKE')) {
-            // 초대 링크 자동 입장 실패 (방 없음·가득 참·이미 시작) → 안내 + [🎮 새 판 만들기] 유도
+            // 초대 링크 자동 입장 실패 (방 없음·가득 참·이미 시작·차단) → 안내 + [🎮 새 판 만들기] 유도
             O.joinError = friendlyInviteError(m, inviteCode);
-            showAutoJoinError('방을 찾을 수 없어요', O.joinError);
+            if (m.code === 'RATE_LIMITED') showAutoJoinError('잠시만 기다려 주세요', O.joinError);
+            else showAutoJoinError('방을 찾을 수 없어요', O.joinError);
           } else {
             O.joinError = m.message || '방에 들어갈 수 없어요';
             hideAutoJoin();
             if (m.message) toast(m.message);
+            if (wasManual) setTimeout(ensurePreRoom, 80);   // 사전 생성 방은 joinRoom 시 정리됐으므로 새로 준비
           }
+        } else if (O.preRoomPending) {
+          O.preRoomPending = false;   // 사전 방 생성 실패는 조용히 무시
         } else if (m.message) {
           toast(m.message);
         }
@@ -266,7 +323,7 @@
     const cnote = $('#mpCodeNote');
     if (cnote) {
       if (O.joinError) { cnote.className = 'sb-join-note warn'; cnote.textContent = O.joinError; }
-      else { cnote.className = 'sb-join-note'; cnote.textContent = '4자리 코드를 넣고 [입장하기]를 누르세요'; }
+      else { cnote.className = 'sb-join-note'; cnote.textContent = '6자리 코드와 초대 링크(또는 비밀 토큰)를 넣고 [입장하기]를 누르세요'; }
     }
   }
   function renderMultiLobby() { renderLobby(); }
@@ -291,8 +348,45 @@
     O.joinError = '';
     toast('무료 충전 완료! 10,000,000냥으로 충전했어요 (오늘 ' + (FREE_MAX - st.used - 1) + '/3회 남음)');
     renderLobby();
-    // 초대 링크(?room=XXXX)로 들어온 참이었다면 충전 직후 바로 자동 입장 재시도
-    if (O.urlRoom && O.screen === 'lobby' && !O._autoJoinTried) attemptAutoJoin(O.urlRoom);
+    // 초대 링크(?room=6자리&t=토큰)로 들어온 참이었다면 충전 직후 바로 자동 입장 재시도
+    if (O.urlRoom && O.urlToken && O.screen === 'lobby' && !O._autoJoinTried) attemptAutoJoin(O.urlRoom, O.urlToken);
+    else ensurePreRoom();
+    return true;
+  }
+
+  /* ---------------- 로비 사전 생성 방(pre-room) — 카톡 버튼 클릭 순간 동기 공유용 ---------------- */
+  /* 로비에 있으면 미리 방을 하나 만들어 둔다. [카톡으로 초대하기] 클릭 핸들러에서 이미 방 코드·토큰을
+     알고 있어 Kakao.Share.sendDefault 를 .then()/await 없이 동기 호출할 수 있다(모바일 user activation 보존). */
+  function ensurePreRoom() {
+    if (O.screen !== 'lobby' || O.preRoom || O.preRoomPending || O.enterOnRoom) return;
+    if (O.urlRoom || O.joinPending || O.autoJoinError) return;
+    if (loadMoney() <= 0) return;
+    const create = () => {
+      if (O.screen !== 'lobby' || O.preRoom || O.preRoomPending || O.enterOnRoom || O.urlRoom) return;
+      if (loadMoney() <= 0) return;
+      if (!ws || ws.readyState !== 1) return;
+      O.preRoomPending = true;
+      try { ws.send(JSON.stringify({ type: 'createRoom', name: ML.name, money: loadMoney(), freeUsed: loadFree().used })); }
+      catch (e) { O.preRoomPending = false; }
+    };
+    if (ws && ws.readyState === 1) create();
+    else ensureSocket().then(create).catch(() => { });
+  }
+  /* 사전 생성 방으로 실제 대기실 화면 진입 (서버 방을 그대로 쓴다) */
+  function enterPreRoom() {
+    const pr = O.preRoom; if (!pr || !pr.code) return false;
+    O.preRoom = null; O.preRoomPending = false; O.enterOnRoom = false;
+    O.code = pr.code; O.token = pr.token; O.inviteToken = pr.inviteToken || null;
+    O.room = pr.room; O.seat = 0; ML.code = pr.code;
+    O.screen = 'room'; O.joinPending = null; O.joinError = ''; hideAutoJoin();
+    saveSession();
+    show('screen-room');
+    renderRoom();
+    if (ws && ws.readyState === 1) {
+      try { ws.send(JSON.stringify({ type: 'roomUpdate', name: ML.name })); } catch (e) { }
+    } else {
+      ensureSocket().then(() => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'rejoin', code: O.code, token: O.token })); }).catch(() => { });
+    }
     return true;
   }
 
@@ -300,6 +394,9 @@
     Sound.resume(); Sound.sfxClick();
     if (!ensureMoney()) return;
     O.joinError = ''; O.pendingShare = false;
+    if (O.screen === 'lobby' && O.preRoom) { enterPreRoom(); return; }
+    if (O.screen === 'lobby' && O.preRoomPending) { O.enterOnRoom = true; return; }   // 생성 중인 사전 방 응답을 기다린다
+    O.enterOnRoom = true;
     send({ type: 'createRoom', name: ML.name, money: loadMoney(), freeUsed: loadFree().used });
   }
 
@@ -310,21 +407,30 @@
       el.disabled = !!b; el.classList.toggle('busy', !!b);
     });
   }
-  /* 로비 대기 상태에서 누르면: 방을 만들고 → 방 코드가 생기면 바로 카톡 공유
+  /* 로비 대기 상태에서 누르면: 이미 만들어 둔 사전 방(pre-room)이 있으면 클릭 핸들러 안에서
+     동기적으로 초대 링크 공유 → 대기실 진입. 사전 방이 아직 없으면 기존처럼 방 생성 응답 후 공유.
      대기실에서 누르면: 그 방의 초대 링크를 바로 카톡 공유 */
   function kakaoInvite() {
     Sound.resume(); Sound.sfxClick();
     if (O.screen === 'room' && O.room) { shareInvite(O.room.code); return; }
     if (!ensureMoney()) return;
-    O.pendingShare = true; O.joinError = '';
+    O.joinError = '';
+    if (O.preRoom) {
+      const code = O.preRoom.code;
+      enterPreRoom();          // 화면 전환 + inviteToken 세팅 (동기)
+      shareInvite(code);       // 같은 클릭 호출 스택에서 Invite.share → (준비 시) Kakao.Share.sendDefault 동기 호출
+      return;
+    }
+    O.pendingShare = true; O.enterOnRoom = true;
     renderLobby();
     setKakaoBtnBusy(true);
-    const direct = send({ type: 'createRoom', name: ML.name, money: loadMoney(), freeUsed: loadFree().used });
+    if (O.preRoomPending) return;   // 방 생성 응답(room)이 오면 그때 이어서 공유
     // direct=false(소켓 새로 연결 중)는 send()가 연결 후 전송하고, 응답은 'room' 메시지에서 이어진다
-    if (!direct) { /* 응답 대기 */ }
+    send({ type: 'createRoom', name: ML.name, money: loadMoney(), freeUsed: loadFree().used });
   }
-  /* 공유 3단 폴백: Kakao.Share → navigator.share → 링크 복사 + 큰 토스트 (js/share.js) */
+  /* 공유 3단 폴백: (SDK 준비 시 동기) Kakao.Share → navigator.share → 링크 복사 + 큰 토스트 (js/share.js) */
   async function shareInvite(code) {
+    if (!O.inviteToken) { toast('방장만 초대할 수 있어요'); return; }
     const url = inviteUrl(code);
     if (O._sharing) return;
     O._sharing = true;
@@ -349,37 +455,57 @@
   /* 초대 실패 안내 오버레이의 [🎮 새 판 만들기] */
   function autoJoinCreate() {
     Sound.resume(); Sound.sfxClick();
-    O.urlRoom = ''; O.rawRoomParam = ''; O._autoJoinTried = false; O.joinPending = null; O.joinError = '';
+    O.urlRoom = ''; O.urlToken = ''; O.rawRoomParam = ''; O._autoJoinTried = false; O.joinPending = null; O.joinError = '';
     try { if (location.search) history.replaceState(null, '', location.pathname); } catch (e) { }
     hideAutoJoin(); renderLobby();
     createRoom();
   }
 
   function onJoinClick() {
-    const cd = $('#mpCode'); const code = ((cd && cd.value) || '').replace(/\D/g, '').slice(0, 4);
-    if (code.length !== 4) { toast('4자리 입장 코드를 입력해 주세요'); return; }
+    const cd = $('#mpCode'), tk = $('#mpToken');
+    // 코드칸에 초대 링크를 통째로 붙여 넣은 경우도 여기서 분리
+    if (cd && /[^\d\s]/.test(String(cd.value || ''))) {
+      const p = parseInviteText(cd.value);
+      if (p) { if (p.room) cd.value = p.room; if (p.token && tk) tk.value = p.token; }
+    }
+    if (tk && /[?&]room=|^https?:\/\//i.test(String(tk.value || ''))) {
+      const p = parseInviteText(tk.value);
+      if (p) { if (p.room && cd) cd.value = p.room; if (p.token) tk.value = p.token; }
+    }
+    const code = ((cd && cd.value) || '').replace(/\D/g, '').slice(0, 6);
+    const token = String((tk && tk.value) || '').trim();
+    if (code.length !== 6) { toast('6자리 입장 코드를 입력해 주세요'); return; }
+    if (!isInviteToken(token)) { toast('초대 링크(또는 비밀 토큰)를 함께 넣어 주세요'); return; }
     if (!ensureMoney()) { closeAdvanced(); return; }
     Sound.resume(); Sound.sfxClick();
     O.joinError = ''; ML.code = code;
-    O.joinPending = { code, mode: 'manual' };
-    send({ type: 'joinRoom', code, name: ML.name, money: loadMoney(), freeUsed: loadFree().used });
+    O.preRoom = null; O.preRoomPending = false;   // 사전 생성 방은 서버 joinRoom 처리 때 정리된다
+    O.joinPending = { code, token, mode: 'manual' };
+    send({ type: 'joinRoom', code, t: token, name: ML.name, money: loadMoney(), freeUsed: loadFree().used });
   }
 
-  function attemptAutoJoin(code) {
+  function attemptAutoJoin(code, token) {
+    const t = String(token || O.urlToken || '').trim();
     if (loadMoney() <= 0) {
       ML.code = code; const cd = $('#mpCode'); if (cd) cd.value = code;
+      const tk = $('#mpToken'); if (tk) tk.value = t;
       O.joinError = '보유 판돈이 0냥이에요 · [🎁 무료 충전]을 누른 뒤 다시 입장해 주세요';
       renderLobby();
       toast('보유 판돈이 0냥이에요 · [🎁 무료 충전]을 먼저 눌러 주세요');
       return;
     }
+    if (!/^\d{6}$/.test(String(code || '')) || !isInviteToken(t)) {
+      showAutoJoinError('초대 링크를 확인해 주세요', '초대 링크에 방 코드 6자리와 비밀 토큰이 함께 있어야 입장할 수 있어요. [🎮 새 판 만들기]로 새 판을 열어 친구를 초대해 보세요!');
+      return;
+    }
     O._autoJoinTried = true;
     ML.code = code; O.joinError = '';
     const cd = $('#mpCode'); if (cd) cd.value = code;
-    O.joinPending = { code, mode: 'invite' };
+    const tk = $('#mpToken'); if (tk) tk.value = t;
+    O.joinPending = { code, token: t, mode: 'invite' };
     showAutoJoin('방에 들어가는 중…', '입장 코드 ' + code + ' · 잠시만 기다려 주세요');
     ensureSocket().then(() => {
-      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'joinRoom', code, name: ML.name, money: loadMoney(), freeUsed: loadFree().used }));
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'joinRoom', code, t, name: ML.name, money: loadMoney(), freeUsed: loadFree().used }));
       else { hideAutoJoin(); O.joinPending = null; toast('서버에 연결할 수 없어요'); }
     }).catch(() => { hideAutoJoin(); O.joinPending = null; toast('서버에 연결할 수 없어요'); });
   }
@@ -389,8 +515,10 @@
     try { if (ws) ws.close(); } catch (e) { }
     ws = null; wsReady = null;
     // 잘못된 초대 링크(?room=...)로 들어온 경우 주소를 정리해 새로고침 때 다시 뜨지 않게 한다
-    if (O.rawRoomParam) { O.rawRoomParam = ''; O.urlRoom = ''; try { if (location.search) history.replaceState(null, '', location.pathname); } catch (e) { } }
+    if (O.rawRoomParam) { O.rawRoomParam = ''; O.urlRoom = ''; O.urlToken = ''; try { if (location.search) history.replaceState(null, '', location.pathname); } catch (e) { } }
+    O.urlRoom = ''; O.urlToken = '';
     renderLobby();
+    ensurePreRoom();
   }
 
   /* ---------------- 대기실 ---------------- */
@@ -906,9 +1034,9 @@
     returnToLobby('multi');
   }
   function returnToLobby(mode, msg) {
-    O.screen = 'lobby'; O.code = null; O.token = null; O.room = null; O.seat = 0; O.queue = []; O.pending = null; O.state = null;
+    O.screen = 'lobby'; O.code = null; O.token = null; O.inviteToken = null; O.room = null; O.seat = 0; O.queue = []; O.pending = null; O.state = null;
     O._rejoinTries = 0; O._autoJoinTried = false; O.joinPending = null; O.joinError = '';
-    O.urlRoom = '';
+    O.urlRoom = ''; O.urlToken = ''; O.preRoom = null; O.preRoomPending = false; O.enterOnRoom = false;
     ML.code = '';
     clearSession();
     hideAutoJoin();
@@ -917,22 +1045,26 @@
     hideKukjinPopupOnline();
     const sl = $('#settleLayer'); if (sl) sl._sig = '';
     const rb = $('#roomBtns'); if (rb) rb._sig = '';
-    // 초대 링크(?room=XXXX) 주소가 남아 새로고침 때 다시 들어가지 않도록 정리
+    // 초대 링크(?room=6자리&t=토큰) 주소가 남아 새로고침 때 다시 들어가지 않도록 정리
     if (location.search) { try { history.replaceState(null, '', location.pathname); } catch (e) { } }
     const cd = $('#mpCode'); if (cd) cd.value = '';
+    const tk = $('#mpToken'); if (tk) tk.value = '';
     if (msg) toast(msg);
     renderLobby();
     show('screen-lobby');
+    ensurePreRoom();   // 로비로 돌아오면 다음 카톡 초대를 위해 사전 방 준비
   }
 
-  /* ---------------- 초기화 · URL(?room=) · 재접속 ---------------- */
+  /* ---------------- 초기화 · URL(?room=&t=) · 재접속 ---------------- */
   function tryRejoin(saved) {
     O.code = saved.code; O.token = saved.token; O._rejoinTries = 0;
     ensureSocket().then(() => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'rejoin', code: saved.code, token: saved.token })); })
-      .catch(() => { clearSession(); O.code = null; O.token = null; if (O.urlRoom) attemptAutoJoin(O.urlRoom); });
+      .catch(() => { clearSession(); O.code = null; O.token = null; if (O.urlRoom && O.urlToken) attemptAutoJoin(O.urlRoom, O.urlToken); });
   }
 
   function init() {
+    // 카톡 JS SDK 선행 로드 + 사전 Kakao.init (비동기 · 실패해도 앱 동작에 영향 없음)
+    try { if (window.Invite && window.Invite.preload) window.Invite.preload(); } catch (e) { }
     const gear = document.querySelector('#screen-room [data-act="open-settings"]'); if (gear) gear.innerHTML = GEAR_SVG;
 
     // 저장된 이름·보유 판돈 자동 채움 (보유 판돈 최초 기본값 1,000만 냥)
@@ -943,41 +1075,83 @@
       nm.value = ML.name;
       const onName = () => { ML.name = nm.value; saveName(ML.name); };
       nm.addEventListener('input', onName);
-      nm.addEventListener('change', onName);
-      nm.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); nm.blur(); const cd = $('#mpCode'); if (cd && cd.value.replace(/\D/g, '').length !== 4) cd.focus(); } });
+      nm.addEventListener('change', () => {
+        onName();
+        // 사전 생성 방이 있으면 방장 이름도 서버에 반영
+        if (O.preRoom && ws && ws.readyState === 1) { try { ws.send(JSON.stringify({ type: 'roomUpdate', name: ML.name })); } catch (e) { } }
+      });
+      nm.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); nm.blur(); const cd = $('#mpCode'); if (cd && cd.value.replace(/\D/g, '').length !== 6) cd.focus(); } });
     }
     const cd = $('#mpCode');
+    const tk = $('#mpToken');
     if (cd) {
       cd.addEventListener('input', () => {
-        const d = String(cd.value || '').replace(/\D/g, '').slice(0, 4);
+        const raw = String(cd.value || '');
+        if (/[^\d\s]/.test(raw)) {   // 초대 링크를 코드칸에 붙여넣은 경우 → 코드·토큰 자동 분리
+          const p = parseInviteText(raw);
+          if (p && (p.room || p.token)) {
+            if (p.room) cd.value = p.room; else cd.value = '';
+            if (p.token && tk) tk.value = p.token;
+            ML.code = p.room || '';
+            if (O.joinError) { O.joinError = ''; renderLobby(); }
+            return;
+          }
+        }
+        const d = raw.replace(/\D/g, '').slice(0, 6);
         if (cd.value !== d) cd.value = d;
         ML.code = d;
         if (O.joinError) { O.joinError = ''; renderLobby(); }
       });
       cd.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); onJoinClick(); } });
     }
+    if (tk) {
+      tk.addEventListener('input', () => {
+        const raw = String(tk.value || '');
+        if (/[?&]room=|^https?:\/\//i.test(raw)) {   // 초대 링크를 토큰칸에 붙여넣은 경우 → 코드·토큰 자동 분리
+          const p = parseInviteText(raw);
+          if (p) {
+            if (p.token) tk.value = p.token;
+            else tk.value = raw.trim();
+            if (p.room && cd) cd.value = p.room;
+            ML.code = (p.room && cd) ? p.room : ML.code;
+          }
+        } else if (raw !== raw.trim()) { tk.value = raw.trim(); }
+        if (O.joinError) { O.joinError = ''; renderLobby(); }
+      });
+      tk.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); onJoinClick(); } });
+    }
 
     const params = new URLSearchParams(location.search);
     const rawRoom = String(params.get('room') || '').trim();
-    const urlRoom = /^\d{4}$/.test(rawRoom) ? rawRoom : '';
+    const rawToken = String(params.get('t') || params.get('token') || '').trim();
+    const urlRoom = /^\d{6}$/.test(rawRoom) ? rawRoom : '';
+    const urlToken = isInviteToken(rawToken) ? rawToken : '';
     const saved = loadSession();
-    O.urlRoom = urlRoom;
+    O.urlRoom = urlRoom && urlToken ? urlRoom : '';
+    O.urlToken = urlRoom && urlToken ? urlToken : '';
     O.rawRoomParam = rawRoom;
 
     renderLobby();
 
-    if (rawRoom && !urlRoom) {
-      // 형식이 맞지 않는 초대 링크(예: ?room=TEST12) → 방 코드는 4자리 숫자임을 친절히 안내 + 새 판 만들기 유도
-      showAutoJoinError('초대 링크를 확인해 주세요', '초대 코드는 4자리 숫자예요 · 링크의 room 값을 확인해 주세요. [🎮 새 판 만들기]로 새 판을 열어 친구를 초대해 보세요!');
+    if (rawRoom && (!urlRoom || !urlToken)) {
+      // 형식이 맞지 않거나 토큰이 빠진 초대 링크 → 어르신 친화 안내 + 새 판 만들기 유도
+      const why = !urlRoom
+        ? '초대 코드는 6자리 숫자예요 · 링크의 room 값을 확인해 주세요. [🎮 새 판 만들기]로 새 판을 열어 친구를 초대해 보세요!'
+        : '초대 링크에 올바른 비밀 토큰이 없어요 · 방장에게 받은 초대 링크를 그대로 눌러 주세요. [🎮 새 판 만들기]로 새 판을 열어 친구를 초대해 보세요!';
+      showAutoJoinError('초대 링크를 확인해 주세요', why);
     } else if (O.urlRoom) {
-      // 초대 링크 접속 → 로비를 거치지 않고 저장된 이름(없으면 '손님')으로 즉시 자동 입장
+      // 초대 링크 접속 → 로비를 거치지 않고 토큰 입력 없이 저장된 이름(없으면 '손님')으로 즉시 자동 입장
       ML.code = O.urlRoom;
       if (cd) cd.value = O.urlRoom;
+      if (tk) tk.value = O.urlToken;
       if (saved && saved.code === O.urlRoom && saved.token) { tryRejoin(saved); }
-      else { attemptAutoJoin(O.urlRoom); }
+      else { attemptAutoJoin(O.urlRoom, O.urlToken); }
     } else if (saved && saved.code && saved.token) {
       // 같은 주소로 새로고침 → 저장된 자리로 자동 복구
       tryRejoin(saved);
+    } else {
+      // 로비 평소 상태: [카톡으로 초대하기] 클릭 순간 동기 공유를 위해 방을 미리 하나 만들어 둔다
+      ensurePreRoom();
     }
 
     // multi.js 전용 클릭 액션 (app.js 위임과 별개)
@@ -997,6 +1171,7 @@
       else if (a === 'room-leave') { Sound.sfxClick(); leaveRoom(); }
       else if (a === 'copy-invite') {
         if (!O.room) return;
+        if (!O.inviteToken) { toast('방장만 초대할 수 있어요'); return; }
         const url = inviteUrl(O.room.code);
         copyText(url, '초대 링크가 복사됐어요! 상대방에게 보내 보세요').then(ok => { if (ok) flashCopyBtn(el, '✔ 복사됐어요!'); });
       }
@@ -1014,7 +1189,8 @@
     isMultiLobby, isOnlineGame, inOnlineContext, play, answerShake, choose, gostop, setKukjin, peek, nextRound, freeCharge, denied, toggleItems, leaveRoom, returnToLobby,
     createRoom, onJoinClick, attemptAutoJoin, cancelAutoJoin, renderLobby, renderMultiLobby, renderRoom, copyText, _showSettle: showOnlineSettle,
     kakaoInvite, shareInvite, openAdvanced, closeAdvanced, autoJoinCreate, showAutoJoinError, friendlyInviteError,
-    lobbyFreeCharge, loadMoney, saveMoney, loadFree,
+    lobbyFreeCharge, loadMoney, saveMoney, loadFree, ensurePreRoom, enterPreRoom,
+    _parseInviteText: parseInviteText, _inviteUrl: inviteUrl,
     _playEvent: handleEvent, _syncThreats: syncThreatBanners, _eatenSetCount: eatenSetCount,
     _state: O, _ML: ML, _NAME_KEY: NAME_KEY, _MONEY_KEY: MONEY_KEY, _FREE_KEY: FREE_KEY
   };

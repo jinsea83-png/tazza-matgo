@@ -89,7 +89,7 @@
     </div>
   </section>
 
-  <!-- ============ 1-B. 대기실 (4자리 코드 + 큰 초대 링크 복사 + 큰 게임 시작) ============ -->
+  <!-- ============ 1-B. 대기실 (6자리 코드 + 큰 초대 링크 복사 + 큰 게임 시작) ============ -->
   <section class="screen table-bg" id="screen-room">
     <div class="room-inner sb-room-inner">
       <div class="room-panel panel sb-room-panel">
@@ -145,12 +145,15 @@
       <div class="modal-title">◆ 고급 · 직접 입장</div>
       <button class="modal-close" data-act="close-advanced">✕</button>
     </div>
-    <div class="adv-sub">방 코드를 직접 받았을 때만 쓰는 메뉴예요.<br>보통은 <b>💬 카톡으로 초대하기</b>만 누르면 돼요.</div>
+    <div class="adv-sub">받은 <b>초대 링크</b>를 붙여 넣거나,<br>방 코드 <b>6자리</b>와 비밀 토큰을 함께 넣어 주세요.<br>보통은 <b>💬 카톡으로 초대하기</b>만 누르면 돼요.</div>
     <div class="sb-join-row">
-      <input id="mpCode" class="sb-code-input" type="tel" inputmode="numeric" maxlength="4" placeholder="4자리 코드" autocomplete="off" aria-label="4자리 입장 코드">
+      <input id="mpCode" class="sb-code-input" type="tel" inputmode="numeric" maxlength="6" placeholder="6자리 코드" autocomplete="off" aria-label="6자리 입장 코드">
       <button class="sb-join-btn" id="mpJoinBtn" data-act="room-join">입장하기</button>
     </div>
-    <div class="sb-join-note" id="mpCodeNote">4자리 코드를 넣고 [입장하기]를 누르세요</div>
+    <div class="sb-join-row sb-token-row">
+      <input id="mpToken" class="sb-token-input" type="text" maxlength="512" placeholder="초대 링크 붙여넣기 또는 비밀 토큰" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="초대 링크 또는 비밀 토큰">
+    </div>
+    <div class="sb-join-note" id="mpCodeNote">6자리 코드와 초대 링크(또는 비밀 토큰)를 넣고 [입장하기]를 누르세요</div>
     <div class="adv-credit">화투패 아트: Marcus Richert / Louie Mantia (CC BY-SA 4.0) · 보너스 패·효과음·음성 자체 제작</div>
     <button class="close-btn" data-act="close-advanced">닫기</button>
   </div>

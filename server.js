@@ -2,7 +2,9 @@
    타짜의 한판 (19+) — 2인 전용 · 어르신 초간단 실시간 멀티 서버
    Node.js + express + ws · GitHub + Render 배포용 (외부 CDN 0)
    - 2인 실시간 맞고 전용 (1인 COM 모드 없음 · 캐릭터/아바타 없음)
-   - 링크(?room=XXXX)만 누르면 저장된 이름(없으면 '손님')으로 바로 입장
+   - 초대 링크(?room=6자리&t=비밀토큰)를 누르면 토큰 입력 없이 저장된 이름(없으면 '손님')으로 바로 입장
+   - 방 코드 6자리(100만 가지) + 방마다 16바이트(hex 32자) 비밀 초대 토큰 · 상수시간 비교
+   - 토큰 누락/불일치 시 방 정보 비노출 + IP당 실패 10회/10분 → 10분 임시 차단(HTTP 429 · Retry-After)
    - 게스트는 입장 즉시 준비 완료 → 방장이 [▶ 게임 시작] 하나만 누르면 시작
    - 패 비공개: 각 플레이어에게 자기 손패(myHand)만, 상대는 장수(oppHandCount)만 전송
    ============================================================ */
@@ -25,13 +27,84 @@ app.set('trust proxy', 1);
 const rooms = new Map();      // code -> room
 const sockets = new Map();    // ws -> { code, token }
 
-function randToken() { return crypto.randomBytes(16).toString('hex'); }
-function code4() {
+/* ---------------- 보안 상수 ---------------- */
+const CODE_LEN = 6;
+const TOKEN_BYTES = 16;                     // 16바이트 = hex 32자
+const FAIL_LIMIT = 10;                     // 실패 허용 횟수 (이 횟수에 도달하면 차단)
+const FAIL_WINDOW_MS = 10 * 60 * 1000;     // 10분 누적
+const FAIL_BLOCK_MS = 10 * 60 * 1000;      // 10분 임시 차단
+
+function randToken() { return crypto.randomBytes(TOKEN_BYTES).toString('hex'); }
+function code6() {
   for (let i = 0; i < 500; i++) {
-    const c = String(Math.floor(1000 + Math.random() * 9000));
+    const c = String(crypto.randomInt(100000, 1000000));
     if (!rooms.has(c)) return c;
   }
   throw new Error('no free room code');
+}
+function normCode(raw) { return String(raw == null ? '' : raw).replace(/\D/g, '').slice(0, CODE_LEN); }
+/* 상수시간 문자열 비교 — 길이가 달라도 고정 길이 버퍼로 흡수해 타이밍 차이를 줄인다 */
+function safeEqual(a, b) {
+  const ab = Buffer.from(String(a == null ? '' : a), 'utf8');
+  const bb = Buffer.from(String(b == null ? '' : b), 'utf8');
+  if (ab.length === 0 || ab.length !== bb.length) {
+    // 길이 불일치도 같은 비용의 비교를 한 번 수행한 뒤 false
+    const n = Math.max(ab.length, bb.length, 32);
+    const pa = Buffer.alloc(n), pb = Buffer.alloc(n);
+    ab.copy(pa); bb.copy(pb); crypto.timingSafeEqual(pa, pb);
+    return false;
+  }
+  return crypto.timingSafeEqual(ab, bb);
+}
+
+/* ---------------- IP 실패 차단 (실패 10회 / 10분 → 10분 차단) ---------------- */
+const ipGuard = new Map();   // ip -> { fails: number[], blockedUntil: number }
+function clientIp(req) {
+  if (!req) return 'unknown';
+  let raw = '';
+  if (req.ip) raw = req.ip;   // Express (trust proxy 1)
+  else {
+    const h = req.headers || {};
+    const xff = String(h['x-forwarded-for'] || '').split(',').map(s => s.trim()).filter(Boolean);
+    raw = h['cf-connecting-ip'] || (xff.length ? xff[xff.length - 1] : '') || (req.socket && req.socket.remoteAddress) || '';
+  }
+  raw = String(raw || '').trim();
+  if (raw.startsWith('::ffff:')) raw = raw.slice(7);
+  return raw || 'unknown';
+}
+function guardEntry(ip, now) {
+  let g = ipGuard.get(ip);
+  if (!g) { g = { fails: [], blockedUntil: 0 }; ipGuard.set(ip, g); }
+  if (g.blockedUntil && now >= g.blockedUntil) { g.blockedUntil = 0; g.fails = []; }
+  if (g.fails.length) g.fails = g.fails.filter(t => now - t < FAIL_WINDOW_MS);
+  return g;
+}
+function blockedFor(ip, now = Date.now()) {
+  const g = guardEntry(ip, now);
+  return g.blockedUntil > now ? Math.max(1, Math.ceil((g.blockedUntil - now) / 1000)) : 0;
+}
+function recordFailure(ip, now = Date.now()) {
+  const g = guardEntry(ip, now);
+  g.fails.push(now);
+  if (g.fails.length >= FAIL_LIMIT) { g.blockedUntil = now + FAIL_BLOCK_MS; return Math.max(1, Math.ceil(FAIL_BLOCK_MS / 1000)); }
+  return 0;
+}
+function pruneIpGuard(now = Date.now()) {
+  for (const [ip, g] of ipGuard) {
+    if (g.blockedUntil > now) continue;
+    if (g.blockedUntil) { g.blockedUntil = 0; g.fails = []; }
+    g.fails = g.fails.filter(t => now - t < FAIL_WINDOW_MS);
+    if (!g.fails.length) ipGuard.delete(ip);
+  }
+}
+function rateLimitMessage(secs) {
+  const s = Math.max(1, Math.ceil(Number(secs) || 0));
+  return s >= 60 ? ('시도가 너무 많아요 · ' + Math.ceil(s / 60) + '분 뒤에 다시 시도해 주세요') : ('시도가 너무 많아요 · ' + s + '초 뒤에 다시 시도해 주세요');
+}
+function sendRateLimit(res, secs) {
+  res.setHeader('Retry-After', String(secs));
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(429).json({ ok: false, code: 'RATE_LIMITED', error: 'RATE_LIMITED', message: rateLimitMessage(secs), retryAfter: secs });
 }
 function cleanName(s, dflt) {
   const v = String(s == null ? '' : s).replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 10);
@@ -67,8 +140,14 @@ function roomInfo(room) {
   const h = room.players[0];
   return {
     ok: true, exists: true, code: room.code, ante: room.ante, pointValue: room.pointValue, allowItems: room.allowItems,
-    status: room.status, guestJoined: room.players.length > 1, host: { name: h.name }, hostConnected: !!h.connected
+    status: room.status, guestJoined: room.players.length > 1, host: { name: h ? h.name : '' }, hostConnected: !!(h && h.connected)
   };
+}
+/* 각자 본인에게만 내려보내는 값 — 방장에게만 초대 토큰(inviteToken)을 함께 준다 */
+function youPayload(room, p) {
+  const y = { seat: p.seat, name: p.name, token: p.token };
+  if (p.seat === 0 && room && room.inviteToken) y.inviteToken = room.inviteToken;
+  return y;
 }
 
 function send(ws, obj) {
@@ -79,8 +158,8 @@ function playerOf(room, seat) { return room.players.find(p => p.seat === seat); 
 function peerOf(room, player) { return room.players.find(p => p !== player); }
 function broadcastRoom(room) {
   for (const p of room.players) {
-    // you.token은 각자 본인 소켓에만 내려보낸다(재접속 복구용 · 상대에게는 절대 전달하지 않음)
-    send(p.ws, { type: 'room', room: roomPublic(room), you: { seat: p.seat, name: p.name, token: p.token } });
+    // you.token(플레이어 토큰) · you.inviteToken(방장 전용)은 각자 본인 소켓에만 내려보낸다
+    send(p.ws, { type: 'room', room: roomPublic(room), you: youPayload(room, p) });
   }
 }
 
@@ -105,7 +184,17 @@ function sendState(ws, room, seat) {
 
 /* ---------------- WebSocket ---------------- */
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
+const wss = new WebSocketServer({
+  server, path: '/ws', maxPayload: 64 * 1024,
+  /* 차단된 IP 는 WebSocket 업그레이드 단계에서도 HTTP 429 + Retry-After 로 거절 */
+  verifyClient: (info, cb) => {
+    const secs = blockedFor(clientIp(info.req));
+    if (secs) {
+      cb(false, 429, JSON.stringify({ ok: false, code: 'RATE_LIMITED', message: rateLimitMessage(secs), retryAfter: secs }),
+        { 'Retry-After': String(secs), 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    } else cb(true);
+  }
+});
 
 function bind(ws, room, player) {
   if (player.ws && player.ws !== ws) { const old = player.ws; try { old._replaced = true; old.close(4001, 'replaced'); } catch (e) { } }
@@ -124,10 +213,23 @@ function handleMessage(ws, msg) {
   const me = room ? room.players.find(p => p.token === b.token) : null;
 
   switch (type) {
-    /* ---- 대기실 정보 조회 (입장 코드 확인용) ---- */
+    /* ---- 대기실 정보 조회 (입장 코드 + 비밀 토큰 일치 시에만 정보 반환) ---- */
     case 'peekRoom': {
-      const code = String(msg.code || '').replace(/\D/g, '').slice(0, 4);
-      send(ws, Object.assign({ type: 'roomInfo', code }, roomInfo(rooms.get(code))));
+      const ip = ws._ip || 'unknown'; const now = Date.now();
+      const secs0 = blockedFor(ip, now);
+      if (secs0) { send(ws, { type: 'error', code: 'RATE_LIMITED', message: rateLimitMessage(secs0), retryAfter: secs0 }); return; }
+      const code = normCode(msg.code);
+      const r = rooms.get(code);
+      const tok = String(msg.t == null ? '' : msg.t).trim();
+      const ok = !!(r && code.length === CODE_LEN && r.inviteToken && safeEqual(tok, r.inviteToken));
+      if (!ok) {
+        const secs = recordFailure(ip, now);
+        if (secs) { send(ws, { type: 'error', code: 'RATE_LIMITED', message: rateLimitMessage(secs), retryAfter: secs }); return; }
+        // 토큰 누락/불일치/없는 방 모두 같은 응답(방 상세정보 비노출)
+        send(ws, { type: 'roomInfo', code, ok: false, exists: false });
+        return;
+      }
+      send(ws, Object.assign({ type: 'roomInfo', code }, roomInfo(r)));
       return;
     }
 
@@ -139,7 +241,7 @@ function handleMessage(ws, msg) {
       if (money === 0) { send(ws, { type: 'error', code: 'BROKE', message: '보유 판돈이 0냥이에요 · 무료 충전 후 다시 시도해 주세요' }); return; }
       const start = engine.START_MONEY;
       const r = {
-        code: code4(), createdAt: Date.now(), updatedAt: Date.now(), status: 'waiting',
+        code: code6(), inviteToken: randToken(), createdAt: Date.now(), updatedAt: Date.now(), status: 'waiting',
         ante: start, startMoney: start, pointValue: engine.POINT_VALUE, allowItems: true,
         players: [], g: null
       };
@@ -148,23 +250,38 @@ function handleMessage(ws, msg) {
         money: money == null ? start : money, free: initFree(msg.freeUsed)
       };
       r.players.push(host); rooms.set(r.code, r); bind(ws, r, host);
-      send(ws, { type: 'room', room: roomPublic(r), you: { seat: 0, token: host.token, name: host.name }, created: true });
+      send(ws, { type: 'room', room: roomPublic(r), you: youPayload(r, host), created: true });
       return;
     }
 
-    /* ---- 방 입장 (초대 링크 ?room=XXXX 즉시 자동 입장 / 코드 입력) ---- */
+    /* ---- 방 입장 (초대 링크 ?room=6자리&t=토큰 즉시 자동 입장) · 토큰 필수 ---- */
     case 'joinRoom': {
-      const code = String(msg.code || '').replace(/\D/g, '').slice(0, 4);
+      const ip = ws._ip || 'unknown'; const now = Date.now();
+      const secs0 = blockedFor(ip, now);
+      if (secs0) { send(ws, { type: 'error', code: 'RATE_LIMITED', message: rateLimitMessage(secs0), retryAfter: secs0 }); return; }
+      // 다른 방(로비 사전 생성 방 포함)에 붙어 있었다면 먼저 정리
+      if (room && me) handleLeave(ws, room, me, true);
+      const code = normCode(msg.code);
       const r = rooms.get(code);
-      if (!r) { send(ws, { type: 'error', code: 'ROOM_NOT_FOUND', message: '입장 코드 ' + (code || '') + '인 방을 찾을 수 없어요' }); return; }
-      // 같은 token으로 재입장(새로고침 등)
-      const again = msg.token ? r.players.find(p => p.token === msg.token) : null;
+      // 같은 플레이어 토큰으로 재입장(새로고침 등) — 본인 자리 복구
+      let again = null;
+      if (r && msg.token) { for (const p of r.players) { if (safeEqual(msg.token, p.token)) { again = p; break; } } }
       if (again) {
         bind(ws, r, again);
         const peer = peerOf(r, again);
         if (peer) send(peer.ws, { type: 'peer', connected: true, name: again.name });
-        if (r.status === 'waiting') send(ws, { type: 'room', room: roomPublic(r), you: { seat: again.seat, token: again.token, name: again.name } });
+        if (r.status === 'waiting') send(ws, { type: 'room', room: roomPublic(r), you: youPayload(r, again) });
         else sendState(ws, r, again.seat);
+        return;
+      }
+      // 새 손님 입장은 방 비밀 토큰(초대 링크의 t)이 일치해야만 허용
+      const invite = String(msg.t == null ? '' : msg.t).trim();
+      const tokenOk = !!(r && code.length === CODE_LEN && r.inviteToken && safeEqual(invite, r.inviteToken));
+      if (!r || !tokenOk) {
+        const secs = recordFailure(ip, now);
+        if (secs) { send(ws, { type: 'error', code: 'RATE_LIMITED', message: rateLimitMessage(secs), retryAfter: secs }); return; }
+        // 토큰 누락/불일치/없는 방 모두 같은 메시지(방 존재 여부·상세정보 비노출 · 토큰 미노출)
+        send(ws, { type: 'error', code: 'ROOM_NOT_FOUND', message: '입장 코드 ' + (code || '') + '인 방을 찾을 수 없어요 · 초대 링크를 다시 확인해 주세요' });
         return;
       }
       if (r.status !== 'waiting') { send(ws, { type: 'error', code: 'IN_PROGRESS', message: '이미 게임이 시작된 방이에요' }); return; }
@@ -203,17 +320,18 @@ function handleMessage(ws, msg) {
       return;
     }
 
-    /* ---- 재접속 (새로고침·일시 끊김) ---- */
+    /* ---- 재접속 (새로고침·일시 끊김) — 본인 플레이어 토큰 일치 시에만 ---- */
     case 'rejoin': {
-      const code = String(msg.code || '').replace(/\D/g, '').slice(0, 4);
+      const code = normCode(msg.code);
       const r = rooms.get(code);
-      const p = r && msg.token ? r.players.find(x => x.token === msg.token) : null;
-      if (!r || !p) { send(ws, { type: 'rejoinFail', code: msg.code || '' }); return; }
+      let p = null;
+      if (r && msg.token) { for (const x of r.players) { if (safeEqual(msg.token, x.token)) { p = x; break; } } }
+      if (!r || !p) { send(ws, { type: 'rejoinFail', code: code || '' }); return; }
       bind(ws, r, p);
       const peer = peerOf(r, p);
       if (peer) send(peer.ws, { type: 'peer', connected: true, name: p.name });
       if (r.status === 'waiting') {
-        send(ws, { type: 'room', room: roomPublic(r), you: { seat: p.seat, token: p.token, name: p.name }, rejoined: true });
+        send(ws, { type: 'room', room: roomPublic(r), you: youPayload(r, p), rejoined: true });
       } else {
         const seat = p.seat;
         send(ws, {
@@ -298,7 +416,8 @@ function onClose(ws) {
   if (peer) send(peer.ws, { type: 'peer', connected: false, name: p.name });
 }
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
+  ws._ip = clientIp(req);
   ws.isAlive = true;
   ws._rate = { t: Date.now(), n: 0 };
   ws.on('pong', () => { ws.isAlive = true; });
@@ -326,6 +445,7 @@ setInterval(() => {
       rooms.delete(room.code);
     }
   }
+  pruneIpGuard(now);   // IP 실패 기록·만료 차단 정리
 }, SWEEP_MS);
 
 setInterval(() => {
@@ -339,9 +459,19 @@ setInterval(() => {
 /* ---------------- HTTP ---------------- */
 app.get('/api/health', (req, res) => { res.json({ ok: true }); });
 app.get('/api/room/:code', (req, res) => {
-  const code = String(req.params.code || '').replace(/\D/g, '').slice(0, 4);
-  const info = roomInfo(rooms.get(code));
-  res.status(info.exists ? 200 : 404).json(info);
+  const now = Date.now(); const ip = clientIp(req);
+  const blocked = blockedFor(ip, now);
+  if (blocked) return sendRateLimit(res, blocked);
+  const code = normCode(req.params.code);
+  const r = rooms.get(code);
+  const token = String(req.query.t != null ? req.query.t : (req.query.token != null ? req.query.token : '')).trim();
+  const ok = !!(r && code.length === CODE_LEN && r.inviteToken && safeEqual(token, r.inviteToken));
+  if (!ok) {
+    const secs = recordFailure(ip, now);
+    if (secs) return sendRateLimit(res, secs);
+    return res.status(404).json({ ok: false, exists: false });
+  }
+  res.status(200).json(roomInfo(r));
 });
 app.get('/api/stats', (req, res) => {
   let playing = 0, waiting = 0;
