@@ -331,3 +331,109 @@
   .sb-room-panel .room-btn.start{min-height:clamp(32px,calc(var(--s)*3.7),44px);font-size:clamp(14px,calc(var(--s)*1.4),21px);padding:calc(var(--s)*.2) calc(var(--s)*.5);border-width:1.5px;box-shadow:0 calc(var(--s)*.22) 0 #5E0810}
   .sb-room-panel .room-btn.leave{min-height:clamp(24px,calc(var(--s)*2.5),32px);padding:calc(var(--s)*.18) calc(var(--s)*.9);font-size:clamp(9.5px,calc(var(--s)*.9),13px)}
 }
+
+/* ================= 5. v6 — 초간단 2버튼 로비 · 카톡 초대 · 고급 모달 · 광고 자리 ================= */
+/* 로비 중심 큰 버튼 2개: [🎮 새 판 만들기] · [💬 카톡으로 초대하기] */
+.sb-actions{flex:0 0 auto;display:flex;flex-direction:column;gap:calc(var(--s)*.85);width:100%;min-width:0}
+.sb-main-btn{width:100%;min-height:clamp(84px,calc(var(--s)*9.6),112px);display:flex;align-items:center;justify-content:center;gap:calc(var(--s)*.75);padding:calc(var(--s)*.55) calc(var(--s)*1.15);border-radius:clamp(22px,calc(var(--s)*2.4),30px);font-family:var(--serif);font-weight:900;line-height:1.12;white-space:normal;text-align:left;letter-spacing:calc(var(--s)*-.01)}
+.sb-main-btn .btn-ico{font-size:clamp(30px,calc(var(--s)*3.5),46px);line-height:1;flex:0 0 auto}
+.sb-main-btn .mb-txt{display:flex;flex-direction:column;align-items:flex-start;gap:calc(var(--s)*.12);min-width:0}
+.sb-main-btn .mb-txt b{font-family:var(--serif);font-size:clamp(28px,calc(var(--s)*3.05),44px);font-weight:900;line-height:1.14;letter-spacing:calc(var(--s)*-.01)}
+.sb-main-btn .mb-txt small{font-family:'Noto Sans CJK KR','Noto Sans KR',sans-serif;font-size:clamp(12.5px,calc(var(--s)*1.15),17px);font-weight:900;line-height:1.25;opacity:.94}
+.sb-create-btn.sb-main-btn{min-height:clamp(84px,calc(var(--s)*9.6),112px);font-size:inherit;border-width:3px;text-shadow:0 2px 0 rgba(0,0,0,.35)}
+.sb-kakao-btn{display:flex;align-items:center;justify-content:center;gap:calc(var(--s)*.75);border-radius:clamp(22px,calc(var(--s)*2.4),30px);background:linear-gradient(180deg,#FFF06A 0%,#FEE500 46%,#F2C900 100%);border:3px solid #FFFBE0;color:#1E1A00;font-family:var(--serif);font-weight:900;line-height:1.12;text-shadow:0 1px 0 rgba(255,255,255,.5);box-shadow:0 calc(var(--s)*.45) 0 #8A6D00,0 calc(var(--s)*.9) calc(var(--s)*1.5) rgba(0,0,0,.4),inset 0 calc(var(--s)*.12) 0 rgba(255,255,255,.6)}
+.sb-kakao-btn:active{transform:translateY(3px);box-shadow:0 calc(var(--s)*.2) 0 #8A6D00}
+.sb-kakao-btn:disabled{filter:grayscale(.45) brightness(.9);opacity:.85}
+.sb-kakao-btn.sb-main-btn{width:100%;min-height:clamp(84px,calc(var(--s)*9.6),112px);padding:calc(var(--s)*.55) calc(var(--s)*1.15);text-shadow:0 1px 0 rgba(255,255,255,.55)}
+/* 작은 [⚙ 고급 / 직접 입장] 토글 — 방 코드 입력은 모달 안에만 */
+.hero-gear.icon-btn{min-width:48px;min-height:48px}
+.sb-room-panel .room-head .icon-btn{min-width:48px;min-height:48px}
+.sb-adv-toggle{flex:0 0 auto;align-self:center;display:inline-flex;align-items:center;justify-content:center;gap:calc(var(--s)*.4);min-height:48px;padding:calc(var(--s)*.3) calc(var(--s)*1.5);border-radius:999px;background:rgba(0,0,0,.28);border:1.5px solid rgba(255,255,255,.3);color:#CFEEDF;font-family:'Noto Sans CJK KR','Noto Sans KR',sans-serif;font-size:clamp(13.5px,calc(var(--s)*1.25),18px);font-weight:900;letter-spacing:.01em;box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
+.sb-adv-toggle:active{transform:translateY(1px);background:rgba(0,0,0,.42)}
+/* 고급 / 직접 입장 모달 */
+#advLayer{z-index:84;background:rgba(2,16,11,.8)}
+.adv-modal{width:min(94vw,calc(var(--s)*56));max-height:94dvh;display:flex;flex-direction:column;align-items:stretch;gap:calc(var(--s)*.9);padding:calc(var(--s)*1.45) calc(var(--s)*1.5) calc(var(--s)*1.4);border-radius:clamp(20px,calc(var(--s)*2.3),28px);background:linear-gradient(180deg,rgba(22,80,61,.97) 0%,rgba(7,38,30,.99) 100%);border:2px solid rgba(255,224,102,.55);box-shadow:0 calc(var(--s)*.6) calc(var(--s)*1.3) rgba(0,0,0,.5);overflow:hidden}
+.adv-modal .modal-title{font-family:var(--serif);font-size:clamp(20px,calc(var(--s)*2.0),28px);font-weight:900;color:#FFEA96;text-shadow:0 2px 0 rgba(0,0,0,.4)}
+.adv-modal .modal-close{width:clamp(48px,calc(var(--s)*4.2),54px);height:clamp(48px,calc(var(--s)*4.2),54px);min-width:48px;min-height:48px;font-size:clamp(18px,calc(var(--s)*1.7),23px)}
+.adv-sub{font-size:clamp(13px,calc(var(--s)*1.2),17px);font-weight:800;color:#DDF2E7;line-height:1.45;text-align:center}
+.adv-sub b{color:#FFE066}
+.adv-modal .sb-join-row{display:flex;gap:calc(var(--s)*.75);align-items:stretch}
+.adv-modal .sb-code-input{height:clamp(64px,calc(var(--s)*7.2),80px);font-size:clamp(30px,calc(var(--s)*3.0),40px);border-radius:clamp(16px,calc(var(--s)*1.8),22px)}
+.adv-modal .sb-join-btn{min-height:clamp(64px,calc(var(--s)*7.2),80px);font-size:clamp(26px,calc(var(--s)*2.6),34px);border-radius:clamp(16px,calc(var(--s)*1.8),22px)}
+.adv-credit{font-size:clamp(10.5px,calc(var(--s)*.95),13px);font-weight:800;color:#A9D8C2;text-align:center;line-height:1.4}
+.adv-modal .close-btn{min-height:48px}
+/* 자동 입장 실패 오버레이 — 큰 [🎮 새 판 만들기] 유도 */
+.sb-autojoin-box{width:min(92vw,calc(var(--s)*50))}
+.sb-autojoin-btns{display:flex;flex-direction:column;gap:calc(var(--s)*.6);width:100%;margin-top:calc(var(--s)*.3)}
+.sb-autojoin-create{display:flex;align-items:center;justify-content:center;gap:calc(var(--s)*.45);width:100%;min-height:clamp(64px,calc(var(--s)*7.0),80px);border-radius:999px;background:linear-gradient(180deg,#FF4A52 0%,#DB1E2B 55%,#A50C18 100%);border:3px solid #FFE066;color:#FFFFFF;font-family:var(--serif);font-size:clamp(24px,calc(var(--s)*2.5),34px);font-weight:900;box-shadow:0 calc(var(--s)*.4) 0 #5E0810,inset 0 2px 0 rgba(255,235,190,.4)}
+.sb-autojoin-create:active{transform:translateY(2px)}
+/* 대기실 초대: [💬 카톡으로 초대하기] 가 주 버튼 · [🔗 초대 링크 복사] 는 보조 */
+.sb-invite .sb-kakao-btn{width:100%;min-height:clamp(72px,calc(var(--s)*8.4),92px);padding:calc(var(--s)*.45) calc(var(--s)*.8);border-radius:999px;font-size:clamp(28px,calc(var(--s)*2.9),40px);animation:sbCopyPulse 1.7s ease-in-out infinite}
+.sb-invite .sb-kakao-btn .mb-txt b{font-size:clamp(28px,calc(var(--s)*2.85),40px);line-height:1.12}
+.sb-invite .sb-invite-copy,.sb-invite .sb-copy-btn{width:100%;min-height:clamp(48px,calc(var(--s)*5.2),58px);padding:calc(var(--s)*.35) calc(var(--s)*.8);border-radius:999px;background:linear-gradient(180deg,#2F7D62,#17523F);border:1.5px solid rgba(255,255,255,.5);color:#EAF9F1;font-family:'Noto Sans CJK KR','Noto Sans KR',sans-serif;font-size:clamp(15px,calc(var(--s)*1.45),21px);font-weight:900;letter-spacing:0;white-space:nowrap;box-shadow:0 calc(var(--s)*.25) 0 rgba(0,0,0,.35);animation:none}
+.sb-invite .sb-invite-copy:active{transform:translateY(2px)}
+/* 큰 토스트 (링크 복사 안내 등) */
+#toast.big{font-size:clamp(15px,calc(var(--s)*1.55),24px);white-space:pre-line;text-align:center;line-height:1.38;border-radius:clamp(16px,calc(var(--s)*1.4),22px);padding:calc(var(--s)*.65) calc(var(--s)*1.3);border-width:3px;bottom:calc(var(--s)*2.6);max-width:92vw;text-overflow:clip;overflow:visible}
+/* 광고 제거 버튼 자리 (설정) · 전면 광고 자리 */
+.set-link-btn.ad{background:linear-gradient(180deg,#FFF39C 0%,#FFD24A 42%,#E39A10 100%);border:calc(var(--s)*.13) solid #FFF8D0;color:#2A1704;box-shadow:0 calc(var(--s)*.22) 0 #8A6210}
+.set-ad-note{font-size:clamp(11px,calc(var(--s)*1.0),14px);font-weight:800;color:#BFE6D3;text-align:center;line-height:1.4}
+#adLayer{z-index:86;background:rgba(2,10,8,.86)}
+.ad-modal{width:min(92vw,calc(var(--s)*54));display:flex;flex-direction:column;align-items:center;gap:calc(var(--s)*.7);padding:calc(var(--s)*1.6) calc(var(--s)*1.5);border-radius:clamp(20px,calc(var(--s)*2.2),28px);background:linear-gradient(180deg,rgba(24,34,52,.98),rgba(10,16,28,.99));border:2px solid rgba(160,190,255,.55);text-align:center;box-shadow:0 calc(var(--s)*.6) calc(var(--s)*1.3) rgba(0,0,0,.55)}
+.ad-tag{font-size:clamp(11px,calc(var(--s)*1.0),15px);font-weight:900;color:#BFD3FF;letter-spacing:.12em;border:1.5px solid rgba(160,190,255,.55);border-radius:999px;padding:2px calc(var(--s)*.7)}
+.ad-title{font-family:var(--serif);font-size:clamp(26px,calc(var(--s)*2.6),38px);font-weight:900;color:#FFFFFF}
+.ad-sub{font-size:clamp(13px,calc(var(--s)*1.2),18px);font-weight:800;color:#CFE0FF;line-height:1.4}
+.ad-slot{width:100%;height:clamp(120px,calc(var(--s)*16),210px);display:grid;place-items:center;border-radius:calc(var(--s)*1.2);border:2px dashed rgba(160,190,255,.5);background:repeating-linear-gradient(45deg,rgba(160,190,255,.08) 0 10px,rgba(0,0,0,.12) 10px 20px);color:#9FB8E8;font-family:var(--serif);font-size:clamp(20px,calc(var(--s)*2.0),30px);font-weight:900;letter-spacing:.14em}
+.ad-buy-btn{width:100%;min-height:clamp(64px,calc(var(--s)*6.8),80px);border-radius:999px;background:linear-gradient(180deg,#FFF3A8 0%,#FFD24A 45%,#E9A016 100%);border:3px solid #FFFBE0;color:#2A1704;font-family:var(--serif);font-size:clamp(23px,calc(var(--s)*2.3),32px);font-weight:900;box-shadow:0 calc(var(--s)*.35) 0 #8A6210}
+.ad-close-btn{width:100%;min-height:clamp(52px,calc(var(--s)*5.4),62px);border-radius:999px;background:linear-gradient(180deg,#5E7082,#3A4854);border:1.5px solid rgba(255,255,255,.5);color:#FFFFFF;font-size:clamp(17px,calc(var(--s)*1.6),23px);font-weight:900}
+/* 넓은 가로(1280×720 등) */
+@media (orientation:landscape) and (min-width:900px){
+  .sb-actions{gap:calc(var(--s)*.6)}
+  .sb-main-btn,.sb-create-btn.sb-main-btn,.sb-kakao-btn.sb-main-btn{min-height:clamp(72px,calc(var(--s)*7.0),92px);padding:calc(var(--s)*.38) calc(var(--s)*1.1);border-radius:clamp(18px,calc(var(--s)*1.7),22px);border-width:2.5px}
+  .sb-main-btn .mb-txt b{font-size:clamp(25px,calc(var(--s)*2.3),36px)}
+  .sb-main-btn .mb-txt small{font-size:clamp(11.5px,calc(var(--s)*.95),15px)}
+  .sb-main-btn .btn-ico{font-size:clamp(26px,calc(var(--s)*2.6),36px)}
+  .sb-adv-toggle{min-height:48px;padding:calc(var(--s)*.22) calc(var(--s)*1.3);font-size:clamp(12.5px,calc(var(--s)*1.02),16px)}
+  .sb-join-note{margin-top:calc(var(--s)*.1)}
+  .sb-invite .sb-kakao-btn{min-height:clamp(52px,calc(var(--s)*5.0),64px);font-size:clamp(22px,calc(var(--s)*2.0),30px);border-width:2.5px}
+  .sb-invite .sb-kakao-btn .mb-txt b{font-size:clamp(22px,calc(var(--s)*2.0),30px)}
+  .sb-invite .sb-invite-copy,.sb-invite .sb-copy-btn{min-height:clamp(40px,calc(var(--s)*3.4),46px);font-size:clamp(13px,calc(var(--s)*1.05),16px)}
+  .adv-modal{width:min(88vw,calc(var(--s)*50));padding:calc(var(--s)*1.05) calc(var(--s)*1.3) calc(var(--s)*1.0);gap:calc(var(--s)*.55)}
+  .adv-modal .sb-code-input{height:clamp(60px,calc(var(--s)*5.8),74px);font-size:clamp(28px,calc(var(--s)*2.55),38px)}
+  .adv-modal .sb-join-btn{min-height:clamp(60px,calc(var(--s)*5.8),74px);font-size:clamp(25px,calc(var(--s)*2.3),35px)}
+}
+/* 세로 폰 (390×844 · 412×915) — 어르신 친화 더 큰 두 버튼 */
+@media (orientation:portrait){
+  .sb-main-btn,.sb-create-btn.sb-main-btn,.sb-kakao-btn.sb-main-btn{min-height:clamp(88px,calc(var(--s)*10.2),118px)}
+  .sb-main-btn .mb-txt b{font-size:clamp(29px,calc(var(--s)*3.1),42px)}
+}
+/* 아주 낮은 가로 화면 (915×412 등) */
+@media (max-height:520px){
+  .sb-actions{flex-direction:row;gap:calc(var(--s)*.5)}
+  .sb-main-btn,.sb-create-btn.sb-main-btn,.sb-kakao-btn.sb-main-btn{flex:1 1 0;min-height:clamp(36px,calc(var(--s)*4.0),48px);padding:calc(var(--s)*.2) calc(var(--s)*.6);border-radius:calc(var(--s)*1.0);border-width:1.5px;gap:calc(var(--s)*.35)}
+  .sb-main-btn .mb-txt b{font-size:clamp(14px,calc(var(--s)*1.5),20px)}
+  .sb-main-btn .mb-txt small{display:none}
+  .sb-main-btn .btn-ico{font-size:clamp(16px,calc(var(--s)*1.8),24px)}
+  .sb-adv-toggle{min-height:28px;font-size:clamp(9.5px,calc(var(--s)*.86),12px);padding:calc(var(--s)*.14) calc(var(--s)*.9)}
+  .sb-join-note{font-size:clamp(9px,calc(var(--s)*.8),11px);margin-top:calc(var(--s)*.1)}
+  .adv-modal{padding:calc(var(--s)*.7) calc(var(--s)*.9);gap:calc(var(--s)*.35)}
+  .adv-sub,.adv-credit{font-size:clamp(9px,calc(var(--s)*.8),11px)}
+  .adv-modal .sb-code-input{height:clamp(32px,calc(var(--s)*3.5),42px);font-size:clamp(15px,calc(var(--s)*1.6),21px)}
+  .adv-modal .sb-join-btn{min-height:clamp(32px,calc(var(--s)*3.5),42px);font-size:clamp(14px,calc(var(--s)*1.5),20px)}
+  .sb-invite .sb-kakao-btn{min-height:clamp(30px,calc(var(--s)*3.3),40px)}
+  .sb-invite .sb-kakao-btn .mb-txt b{font-size:clamp(13px,calc(var(--s)*1.35),18px)}
+  .sb-invite .sb-invite-copy,.sb-invite .sb-copy-btn{min-height:clamp(24px,calc(var(--s)*2.4),30px);font-size:clamp(9px,calc(var(--s)*.84),12px)}
+  .ad-modal{padding:calc(var(--s)*.8) calc(var(--s)*.9);gap:calc(var(--s)*.35)}
+  .ad-slot{height:clamp(46px,calc(var(--s)*8),90px)}
+  .ad-buy-btn{min-height:clamp(32px,calc(var(--s)*3.5),42px);font-size:clamp(13px,calc(var(--s)*1.3),18px)}
+  .ad-close-btn{min-height:clamp(26px,calc(var(--s)*2.8),34px);font-size:clamp(10px,calc(var(--s)*.9),13px)}
+}
+/* 어르신 터치 영역(최소 48px) 보강 — 낮은 화면(≤520px) 컴팩트 규칙은 건드리지 않음 */
+@media (min-height:521px){
+  .settings-modal .close-btn{min-height:48px}
+  .settings-modal .modal-close{min-width:48px;min-height:48px}
+  .settings-modal .set-link-btn{min-height:48px}
+  .sb-room-panel .room-btn.leave{min-height:48px}
+  .sb-autojoin-cancel{min-height:48px}
+  #helpLayer .close-btn,.eaten-modal .modal-close,.eaten-modal .close-btn{min-height:48px}
+  .eaten-modal .modal-close{min-width:48px}
+}

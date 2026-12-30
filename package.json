@@ -6,7 +6,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node tools/smoke_engine.js && node tools/edge_engine.js"
+    "test": "node tools/smoke_engine.js && node tools/edge_engine.js",
+    "test:cf": "node cloudflare/test/room_do.test.mjs"
   },
   "engines": {
     "node": ">=18"

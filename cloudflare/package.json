@@ -1,0 +1,17 @@
+{
+  "name": "tazza-matgo-cloudflare",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "타짜의 한판 (19+) — Cloudflare Workers + Durable Objects 무료 티어 이식 (기존 Node/Render server.js 와 프로토콜 100% 호환 · Render 배포는 그대로 유지)",
+  "scripts": {
+    "sync-engine": "node scripts/sync-engine.mjs",
+    "test": "node test/room_do.test.mjs",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

@@ -17,6 +17,21 @@
 
 외부 CDN·외부 폰트·외부 요청 0건 — 화투패 51장 WebP(기존 48장 + 보너스 패 3장), 효과음(Web Audio 합성 + 상황별 MP3 5종), 한국어 족보 음성 14종, 아이콘까지 모두 `public/` 안에 있습니다.
 
+### v6 개편 (카톡으로 초대하기 1탭 · 초간단 2버튼 로비 · 수익화 자리 · Cloudflare 이식 코드)
+- **초간단 2버튼 로비**: 메인 화면의 중심을 큰 버튼 두 개로 정리했다 — **[🎮 새 판 만들기]**(빨강) · **[💬 카톡으로 초대하기]**(카카오 옐로).
+  방 코드 입력칸·[입장하기]는 로비에서 숨기고 작은 **[⚙ 고급 / 직접 입장]** 모달 안에만 둔다.
+- **카톡으로 초대하기 1탭**: 로비에서 누르면 방을 만들고 방 코드가 생기는 즉시 `Kakao.Share.sendDefault`(피드 템플릿)로 초대 링크(`https://{origin}/?room=CODE`)를 보낸다.
+  대기실에서 누르면 그 방 링크를 바로 공유한다. 대기실은 [💬 카톡으로 초대하기]가 주 버튼, [🔗 초대 링크 복사]는 보조 버튼.
+  - 카카오 앱 `진구니 맞고`(앱 ID 1717545) · 공개 JavaScript 키 · SDK 2.8.5 — 설정은 `public/js/kakao-config.js` 한 곳에서 관리(키 교체·도메인 추가 용이).
+  - SDK는 페이지 로드 때가 아니라 [카톡으로 초대하기]를 처음 누를 때 1회만 지연 로드한다(초기 외부 요청 0 유지).
+  - **3단 폴백**: Kakao SDK 미로드/실패/미등록 도메인 → `navigator.share`(OS 공유 시트) → 원탭 **링크 복사 + 큰 토스트**.
+  - `?room=CODE` 자동 입장 유지 · 방이 없거나 코드 형식이 틀리면(`?room=TEST12` 등) 친절한 안내 + **[🎮 새 판 만들기]** 유도.
+- **수익화 자리(UI/훅만 · 결제 SDK 미연동)**: `public/js/monetization.js` — 숨김 플래그 `window.TAZZA_AD.AD_ENABLED = false`(기본 비노출).
+  켜면 정산 화면 진입 시 1회 `Monetization.onRoundFinish()` 훅이 돌아 **5판마다 전면 광고 자리(#adLayer)** 가 뜨고, 설정(⚙)에 **[광고 제거 (3,900원)]** 버튼 자리가 보인다.
+- **오디오**: BGM 없음(Web Audio 합성음·효과음·음성만). 백그라운드 전환/뒤로가기(`visibilitychange`·`pagehide`) 시 `AudioContext.suspend()`로 즉시 정지.
+- **Cloudflare Workers + Durable Objects 이식 코드**: `cloudflare/` (wrangler.toml · src/worker.js · src/room-do.js · src/engine.mjs) — 기존 Render `server.js`·`render.yaml`은 그대로 두고 프로토콜 100% 호환으로 병행 배포 가능.
+  절차·무료 한도·카카오 도메인 추가 등록은 `CLOUDFLARE_MIGRATION_GUIDE.md` 참조.
+
 ### v4 개편 (보너스 패 · 수거 타이밍 · 마지막 턴 예외 · 족보 비상 경고 · 상황별 효과음/음성)
 - **보너스 패 3장 (덱 51장)**: `보너스 쌍피` 2장(각 2피) · `보너스 3피` 1장(3피).
   - 첫 딜에서 바닥에 깔리면 즉시 보충(선이 피로 먹고 바닥 빈자리는 덱에서 1장 채움 — 그 패가 다시 보너스면 반복).
@@ -51,8 +66,14 @@ gostop-multi-simple/
 ├─ package.json          # express + ws, "start": "node server.js", "test": 엔진 스모크·경계
 ├─ package-lock.json
 ├─ render.yaml           # Render Blueprint (name: tazza-matgo-simple · healthCheckPath: /api/health)
-├─ server.js             # HTTP(정적 파일·/api/health·/api/room/:code) + WebSocket(/ws) 방·대전 관리
+├─ server.js             # HTTP(정적 파일·/api/health·/api/room/:code) + WebSocket(/ws) 방·대전 관리 (Render/Node)
 ├─ engine.js             # 서버 권한형 2인 맞고 엔진 (셔플·턴·폭탄·흔들기·고/스톱·국진·정산·나가리…)
+├─ cloudflare/           # Cloudflare Workers + Durable Objects 이식 (프로토콜 100% 호환 · Render 와 병행 가능)
+│  ├─ wrangler.toml      # Workers + Durable Object(ROOMS) + Static Assets(../public) 설정
+│  ├─ src/worker.js      # /api/health 즉시 응답 · /api/*·/ws → ROOM DO · Assets 폴백
+│  ├─ src/room-do.js     # RoomDurableObject: 방 생성/입장/동기화/나가기/TTL 알람 정리
+│  ├─ src/engine.mjs     # engine.js 의 ESM 변환본 (scripts/sync-engine.mjs 로 생성)
+│  └─ test/room_do.test.mjs  # Node 목 테스트 43개 (wrangler 없이 실행)
 ├─ tools/
 │   ├─ smoke_engine.js   # 엔진 스모크(수십 판 무작위 진행 · 51장 보존 · 피 합계 · 패 비공개 · 쪽/따닥 불변식 검사)
 │   ├─ edge_engine.js    # 규칙 경계(폭탄·나가리·판 소진 승리·고/스톱·국진 + 수거 타이밍·보너스 패·마지막 턴·비상 경고·쪽/뻑/따닥 구분)
@@ -65,7 +86,10 @@ gostop-multi-simple/
    ├─ js/art.js          # 화투패 48장(cards/*.webp) · 카드/뒷면 SVG (캐릭터 없음)
    ├─ js/audio.js        # Web Audio 효과음 + 족보 음성(voice/*.mp3)
    ├─ js/app.js          # 인게임 렌더·연출·규칙 계산 (+ 온라인 분기 훅)
-   ├─ js/multi.js        # 웹 멀티 클라이언트(초간단 로비·대기실·자동 입장·이벤트 재생·정산)
+   ├─ js/multi.js        # 웹 멀티 클라이언트(초간단 2버튼 로비·고급 모달·카톡 초대·대기실·자동 입장·이벤트 재생·정산)
+   ├─ js/kakao-config.js # 카카오 JS 키·SDK URL·공유 문구 설정 (한 곳에서 관리)
+   ├─ js/share.js        # 카톡으로 초대하기: Kakao.Share → navigator.share → 링크 복사 + 큰 토스트 (3단 폴백)
+   ├─ js/monetization.js # 수익화 자리: AD_ENABLED=false · 5판마다 전면 광고 자리 훅 · [광고 제거 (3,900원)] 자리
    ├─ cards/*.webp       # 화투패 48장 (176×287) + 보너스 패 3장 (352×574 · bonus-pi2-1/2, bonus-pi3-1)
    ├─ voice/*.mp3        # 뻑·쪽·따닥·쓸·고·스톱·폭탄·고도리·홍단·청단·초단·자뻑·총통·흔들기 14종
    ├─ audio/*.mp3        # 상황별 효과음 5종 (naenwa 내놔 · peong 펑 · ppujik 뿌직 · jjak 짝 · pukeok 퍽)
@@ -139,6 +163,7 @@ npm start            # http://localhost:3000  (PORT 환경변수로 변경 가�
 ```bash
 npm test                      # node tools/smoke_engine.js && node tools/edge_engine.js
 node tools/edge_engine.js     # 폭탄·나가리·판 소진 승리·고/스톱·국진 전환 + 수거 타이밍·보너스 패·마지막 턴 예외·비상 경고 경계 + 쪽/뻑/따닥 구분(9b~9k)
+node cloudflare/test/room_do.test.mjs   # Cloudflare DO 이식본 Node 목 테스트 43개
 ```
 
 - **쪽 룰 전용 테스트**: `tools/edge_engine.js` 9b~9k — 바닥 0장 쪽(2장 수거·상대 피 1장·스냅샷 패 비공개), 마지막 손패 턴/덱 마지막 장 마지막 턴 쪽 미발동, 따닥(4장·피 1장), 뻑(3장 잔류·피 1장 넘김)과 뻑 먹기, **손패 매칭 + 다른 월 뒤집기 = 2쌍 일반 수거(쪽 아님) 회귀**, 상대 피 없음(0장)·쌍피/보너스 처리, 보너스 패 턴 유지 후 쪽, 폭탄 패 뒤집기에서 쪽 아님.

@@ -627,10 +627,11 @@ function clearThreatBadge(kind) {
   layer.querySelectorAll('.threat-badge' + (kind ? '[data-kind="' + kind + '"]' : '')).forEach(el => el.remove());
 }
 let _toastT = null;
-function toast(msg) {
+function toast(msg, opts) {
   const el = $('#toast'); if (!el) return;
+  el.classList.toggle('big', !!(opts && opts.big));
   el.textContent = msg; el.classList.add('show');
-  clearTimeout(_toastT); _toastT = setTimeout(() => el.classList.remove('show'), 2200);
+  clearTimeout(_toastT); _toastT = setTimeout(() => { el.classList.remove('show'); }, (opts && opts.ms) || 2200);
 }
 const ANNOUNCE = {
   godeuli: { text: '고도리!', voice: 'godori', kind: 'gold' },
@@ -1683,7 +1684,7 @@ function updateSettingsUI() {
   set('#rstMoneySmall', `모두 ${fmtN(ante)}냥으로 초기화 + 새 판`);
   set('#setItemPrice', `1회 ${fmtN(pt * 3)}냥 (점당 ${pt}냥 × 3배)`);
 }
-function openSettings() { updateSettingsUI(); showLayer('#settingsLayer'); }
+function openSettings() { updateSettingsUI(); if (window.Monetization) Monetization.refreshUI(); showLayer('#settingsLayer'); }
 function closeSettings() { hideLayer('#settingsLayer'); }
 function resetMoney() {
   closeSettings(); closeItemShop();

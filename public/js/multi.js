@@ -1,8 +1,9 @@
 /* ============================================================
    타짜의 한판 (19+) — 2인 전용 · 어르신 초간단 웹 멀티플레이 클라이언트
-   - 로비: 큰 이름 1칸(localStorage 자동 저장) · 큰 [🏠 새 방 만들기] · 큰 [입장하기]
-   - 초대 링크(?room=XXXX): 로비를 거치지 않고 저장된 이름(없으면 '손님')으로 즉시 입장
-   - 대기실: 큰 4자리 코드 · 아주 큰 [🔗 초대 링크 복사하기] · 손님 자동 준비 · 큰 [▶ 게임 시작]
+   - 로비: 큰 이름 1칸(localStorage 자동 저장) · 중심 큰 버튼 2개 [🎮 새 판 만들기] · [💬 카톡으로 초대하기]
+   - 방 코드 입력은 [⚙ 고급 / 직접 입장] 모달에만 (평소 숨김)
+   - 초대 링크(?room=XXXX): 로비를 거치지 않고 저장된 이름(없으면 '손님')으로 즉시 입장 · 방이 없으면 안내 + 새 판 유도
+   - 대기실: 큰 4자리 코드 · 아주 큰 [💬 카톡으로 초대하기] · [🔗 초대 링크 복사] · 손님 자동 준비 · 큰 [▶ 게임 시작]
    - 캐릭터·아바타 없음 · 2인 실시간 맞고 전용
    - 서버가 보내는 이벤트 배치(events + 스냅샷)를 1단계와 같은 애니메이션·사운드로 재생
    - 패 비공개: 서버가 자기 손패(myHand)만 내려줌 · 상대는 장수(oppHandCount)만
@@ -23,7 +24,7 @@
     queue: [], draining: false, pending: null, state: null,
     peekWaiters: {}, eatenSeat: 0, opponentConnected: true, reconnectTimer: null, _leaving: false,
     lastCopied: '', urlRoom: '', joinPending: null, _rejoinTries: 0, _autoJoinTried: false,
-    joinError: ''
+    joinError: '', pendingShare: false, _sharing: false, autoJoinError: false, rawRoomParam: ''
   };
 
   /* ---------------- 유틸 ---------------- */
@@ -125,9 +126,41 @@
     const t = $('#sbAutoJoinTitle'), s = $('#sbAutoJoinSub');
     if (t) t.textContent = title || '방에 들어가는 중…';
     if (s) s.textContent = sub || '잠시만 기다려 주세요';
+    const sp = $('#sbAutoJoinSpin'); if (sp) sp.textContent = '🎴';
+    const btns = $('#sbAutoJoinBtns'); if (btns) btns.hidden = true;
+    const cancel = $('#sbAutoJoinCancel'); if (cancel) cancel.hidden = false;
+    O.autoJoinError = false;
     ov.hidden = false;
   }
-  function hideAutoJoin() { const ov = $('#sbAutoJoin'); if (ov) ov.hidden = true; }
+  /* 방이 없거나 초대 링크가 잘못된 경우: 친절한 안내 + 큰 [🎮 새 판 만들기] 유도 */
+  function showAutoJoinError(title, sub) {
+    const ov = $('#sbAutoJoin'); if (!ov) return;
+    const t = $('#sbAutoJoinTitle'), s = $('#sbAutoJoinSub');
+    if (t) t.textContent = title || '방을 찾을 수 없어요';
+    if (s) s.textContent = sub || '';
+    const sp = $('#sbAutoJoinSpin'); if (sp) sp.textContent = '⚠️';
+    const btns = $('#sbAutoJoinBtns'); if (btns) btns.hidden = false;
+    const cancel = $('#sbAutoJoinCancel'); if (cancel) cancel.hidden = true;
+    O.joinPending = null;
+    O.autoJoinError = true;
+    ov.hidden = false;
+  }
+  function hideAutoJoin() {
+    const ov = $('#sbAutoJoin'); if (ov) ov.hidden = true;
+    const sp = $('#sbAutoJoinSpin'); if (sp) sp.textContent = '🎴';
+    const btns = $('#sbAutoJoinBtns'); if (btns) btns.hidden = true;
+    const cancel = $('#sbAutoJoinCancel'); if (cancel) cancel.hidden = false;
+    O.autoJoinError = false;
+  }
+  function friendlyInviteError(m, code) {
+    const msg = String((m && m.message) || '');
+    const c = code ? '초대 코드 ' + code + '인 방을 찾을 수 없어요' : '초대받은 방을 찾을 수 없어요';
+    if (m && (m.code === 'ROOM_NOT_FOUND' || /찾을 수 없/.test(msg))) return c + ' · 방장이 나갔거나 새 판이 됐어요. [🎮 새 판 만들기]로 친구를 초대해 보세요!';
+    if (m && m.code === 'ROOM_FULL') return '방이 이미 가득 찼어요 · [🎮 새 판 만들기]로 새 판을 열어 친구를 초대해 보세요!';
+    if (m && m.code === 'IN_PROGRESS') return '이미 게임이 시작된 방이에요 · [🎮 새 판 만들기]로 새 판을 열어 친구를 초대해 보세요!';
+    if (m && m.code === 'BROKE') return '보유 판돈이 0냥이에요 · 무료 충전을 먼저 눌러 주세요';
+    return (msg || '방에 들어가지 못했어요') + ' · [🎮 새 판 만들기]로 친구를 초대해 보세요!';
+  }
 
   /* ---------------- 메시지 처리 ---------------- */
   function onMessage(m) {
@@ -148,6 +181,12 @@
         O.screen = 'room';
         show('screen-room');
         renderRoom();
+        // 로비 [💬 카톡으로 초대하기]로 방을 막 만든 경우: 방 코드가 생기면 바로 카톡 공유로 이어진다
+        if (O.pendingShare) {
+          O.pendingShare = false; setKakaoBtnBusy(false);
+          const newCode = m.room.code;
+          setTimeout(() => { shareInvite(newCode); }, 120);
+        }
         break;
       }
       case 'update': {
@@ -185,11 +224,19 @@
       }
       case 'error': {
         const wasInvite = O.joinPending && O.joinPending.mode === 'invite';
+        const inviteCode = O.joinPending && O.joinPending.code;
+        if (O.pendingShare) { O.pendingShare = false; setKakaoBtnBusy(false); }
         if (O.joinPending) {
-          O.joinError = m.message || '방에 들어갈 수 없어요';
           O.joinPending = null;
-          hideAutoJoin();
-          if (wasInvite && m.message) toast(m.message);
+          if (wasInvite && (!m.code || m.code !== 'BROKE')) {
+            // 초대 링크 자동 입장 실패 (방 없음·가득 참·이미 시작) → 안내 + [🎮 새 판 만들기] 유도
+            O.joinError = friendlyInviteError(m, inviteCode);
+            showAutoJoinError('방을 찾을 수 없어요', O.joinError);
+          } else {
+            O.joinError = m.message || '방에 들어갈 수 없어요';
+            hideAutoJoin();
+            if (m.message) toast(m.message);
+          }
         } else if (m.message) {
           toast(m.message);
         }
@@ -215,6 +262,11 @@
       if (O.joinError) { note.className = 'sb-join-note warn'; note.textContent = O.joinError; }
       else if (ML.money <= 0) { note.className = 'sb-join-note warn'; note.textContent = '보유 판돈이 0냥이에요 · 위 [🎁 무료 충전]을 먼저 눌러 주세요'; }
       else { note.className = 'sb-join-note'; note.textContent = '초대 링크를 받았으면 링크만 누르면 바로 들어가요'; }
+    }
+    const cnote = $('#mpCodeNote');
+    if (cnote) {
+      if (O.joinError) { cnote.className = 'sb-join-note warn'; cnote.textContent = O.joinError; }
+      else { cnote.className = 'sb-join-note'; cnote.textContent = '4자리 코드를 넣고 [입장하기]를 누르세요'; }
     }
   }
   function renderMultiLobby() { renderLobby(); }
@@ -247,14 +299,66 @@
   function createRoom() {
     Sound.resume(); Sound.sfxClick();
     if (!ensureMoney()) return;
-    O.joinError = '';
+    O.joinError = ''; O.pendingShare = false;
     send({ type: 'createRoom', name: ML.name, money: loadMoney(), freeUsed: loadFree().used });
+  }
+
+  /* ---------------- 카톡으로 초대하기 (1탭) ---------------- */
+  function setKakaoBtnBusy(b) {
+    ['#sbKakaoInviteBtn', '#sbRoomKakaoBtn'].forEach(sel => {
+      const el = $(sel); if (!el) return;
+      el.disabled = !!b; el.classList.toggle('busy', !!b);
+    });
+  }
+  /* 로비 대기 상태에서 누르면: 방을 만들고 → 방 코드가 생기면 바로 카톡 공유
+     대기실에서 누르면: 그 방의 초대 링크를 바로 카톡 공유 */
+  function kakaoInvite() {
+    Sound.resume(); Sound.sfxClick();
+    if (O.screen === 'room' && O.room) { shareInvite(O.room.code); return; }
+    if (!ensureMoney()) return;
+    O.pendingShare = true; O.joinError = '';
+    renderLobby();
+    setKakaoBtnBusy(true);
+    const direct = send({ type: 'createRoom', name: ML.name, money: loadMoney(), freeUsed: loadFree().used });
+    // direct=false(소켓 새로 연결 중)는 send()가 연결 후 전송하고, 응답은 'room' 메시지에서 이어진다
+    if (!direct) { /* 응답 대기 */ }
+  }
+  /* 공유 3단 폴백: Kakao.Share → navigator.share → 링크 복사 + 큰 토스트 (js/share.js) */
+  async function shareInvite(code) {
+    const url = inviteUrl(code);
+    if (O._sharing) return;
+    O._sharing = true;
+    try {
+      if (!window.Invite || !window.Invite.share) { await copyText(url, '초대 링크를 복사했어요!\n카톡에 붙여 넣어 보내세요', true); return; }
+      const r = await window.Invite.share(code, url);
+      if (r && r.via === 'kakao') toast('카톡에서 보낼 친구를 골라 주세요', { ms: 2400 });
+      else if (r && r.via === 'system') { /* OS 공유 시트 사용 */ }
+      else if (r && r.via === 'copy') { /* copyText가 큰 토스트로 안내 */ }
+    } catch (e) { await copyText(url, '초대 링크를 복사했어요!\n카톡에 붙여 넣어 보내세요', true); }
+    finally { O._sharing = false; }
+  }
+
+  /* ---------------- 고급 / 직접 입장 모달 ---------------- */
+  function openAdvanced() {
+    Sound.sfxClick();
+    renderLobby();
+    const l = $('#advLayer'); if (l) l.classList.add('show');
+    const cd = $('#mpCode'); if (cd) setTimeout(() => { try { cd.focus(); } catch (e) { } }, 60);
+  }
+  function closeAdvanced() { const l = $('#advLayer'); if (l) l.classList.remove('show'); }
+  /* 초대 실패 안내 오버레이의 [🎮 새 판 만들기] */
+  function autoJoinCreate() {
+    Sound.resume(); Sound.sfxClick();
+    O.urlRoom = ''; O.rawRoomParam = ''; O._autoJoinTried = false; O.joinPending = null; O.joinError = '';
+    try { if (location.search) history.replaceState(null, '', location.pathname); } catch (e) { }
+    hideAutoJoin(); renderLobby();
+    createRoom();
   }
 
   function onJoinClick() {
     const cd = $('#mpCode'); const code = ((cd && cd.value) || '').replace(/\D/g, '').slice(0, 4);
     if (code.length !== 4) { toast('4자리 입장 코드를 입력해 주세요'); return; }
-    if (!ensureMoney()) return;
+    if (!ensureMoney()) { closeAdvanced(); return; }
     Sound.resume(); Sound.sfxClick();
     O.joinError = ''; ML.code = code;
     O.joinPending = { code, mode: 'manual' };
@@ -284,6 +388,8 @@
     O.joinPending = null; O._autoJoinTried = false; hideAutoJoin();
     try { if (ws) ws.close(); } catch (e) { }
     ws = null; wsReady = null;
+    // 잘못된 초대 링크(?room=...)로 들어온 경우 주소를 정리해 새로고침 때 다시 뜨지 않게 한다
+    if (O.rawRoomParam) { O.rawRoomParam = ''; O.urlRoom = ''; try { if (location.search) history.replaceState(null, '', location.pathname); } catch (e) { } }
     renderLobby();
   }
 
@@ -336,7 +442,7 @@
   }
 
   /* ---------------- 텍스트 복사 (원터치 초대 링크) ---------------- */
-  async function copyText(text, okMsg) {
+  async function copyText(text, okMsg, big) {
     O.lastCopied = text;
     window.__lastCopied = text;
     let ok = false;
@@ -349,7 +455,7 @@
         ok = document.execCommand('copy'); document.body.removeChild(ta);
       } catch (e) { ok = false; }
     }
-    toast(ok ? okMsg : '복사에 실패했어요 · 링크를 길게 눌러 복사해 주세요');
+    toast(ok ? okMsg : '복사에 실패했어요 · 링크를 길게 눌러 복사해 주세요', big ? { big: true, ms: 4200 } : undefined);
     return ok;
   }
   function flashCopyBtn(btn, text) {
@@ -699,6 +805,12 @@
     }
     if (layer._sig !== html) { layer.innerHTML = html; layer._sig = html; }
     layer.classList.add('show');
+    // 수익화 훅 자리: 정산 화면이 처음 뜰 때 판 종료 1회 알림 (AD_ENABLED=false 이면 아무 동작 없음)
+    const hookKey = (st.nagari ? 'n' : 'w') + ':' + (st.round || G.round) + ':' + (st.winner != null ? st.winner : 'x') + ':' + (st.finalScore || 0);
+    if (showOnlineSettle._hookKey !== hookKey) {
+      showOnlineSettle._hookKey = hookKey;
+      try { if (window.Monetization) Monetization.onRoundFinish(st.round || G.round); } catch (e) { }
+    }
   }
 
   function onQueueIdle() {
@@ -801,7 +913,7 @@
     clearSession();
     hideAutoJoin();
     G.online = false; G.pending = null; G.players = []; G.roundOver = true; G.busy = true; G.lastSettlement = null;
-    ['#settleLayer', '#choiceLayer', '#shakeLayer', '#goLayer', '#peekLayer', '#eatenLayer', '#itemLayer', '#helpLayer', '#settingsLayer'].forEach(s => hideLayer(s));
+    ['#settleLayer', '#choiceLayer', '#shakeLayer', '#goLayer', '#peekLayer', '#eatenLayer', '#itemLayer', '#helpLayer', '#settingsLayer', '#advLayer', '#adLayer'].forEach(s => hideLayer(s));
     hideKukjinPopupOnline();
     const sl = $('#settleLayer'); if (sl) sl._sig = '';
     const rb = $('#roomBtns'); if (rb) rb._sig = '';
@@ -846,13 +958,18 @@
     }
 
     const params = new URLSearchParams(location.search);
-    const urlRoom = String(params.get('room') || '').replace(/\D/g, '').slice(0, 4);
+    const rawRoom = String(params.get('room') || '').trim();
+    const urlRoom = /^\d{4}$/.test(rawRoom) ? rawRoom : '';
     const saved = loadSession();
-    O.urlRoom = urlRoom.length === 4 ? urlRoom : '';
+    O.urlRoom = urlRoom;
+    O.rawRoomParam = rawRoom;
 
     renderLobby();
 
-    if (O.urlRoom) {
+    if (rawRoom && !urlRoom) {
+      // 형식이 맞지 않는 초대 링크(예: ?room=TEST12) → 방 코드는 4자리 숫자임을 친절히 안내 + 새 판 만들기 유도
+      showAutoJoinError('초대 링크를 확인해 주세요', '초대 코드는 4자리 숫자예요 · 링크의 room 값을 확인해 주세요. [🎮 새 판 만들기]로 새 판을 열어 친구를 초대해 보세요!');
+    } else if (O.urlRoom) {
       // 초대 링크 접속 → 로비를 거치지 않고 저장된 이름(없으면 '손님')으로 즉시 자동 입장
       ML.code = O.urlRoom;
       if (cd) cd.value = O.urlRoom;
@@ -865,12 +982,17 @@
 
     // multi.js 전용 클릭 액션 (app.js 위임과 별개)
     document.addEventListener('click', (e) => {
+      if (e.target && e.target.id === 'advLayer') { closeAdvanced(); return; }
       const el = e.target.closest('[data-act]');
       if (!el) return;
       const a = el.dataset.act;
       if (a === 'lobby-free-charge') { lobbyFreeCharge(); }
       else if (a === 'room-create') { createRoom(); }
       else if (a === 'room-join') { onJoinClick(); }
+      else if (a === 'kakao-invite') { kakaoInvite(); }
+      else if (a === 'open-advanced') { openAdvanced(); }
+      else if (a === 'close-advanced') { Sound.sfxClick(); closeAdvanced(); }
+      else if (a === 'autojoin-create') { autoJoinCreate(); }
       else if (a === 'room-start') { Sound.resume(); Sound.sfxClick(); send({ type: 'start' }); }
       else if (a === 'room-leave') { Sound.sfxClick(); leaveRoom(); }
       else if (a === 'copy-invite') {
@@ -891,6 +1013,7 @@
   window.Multi = {
     isMultiLobby, isOnlineGame, inOnlineContext, play, answerShake, choose, gostop, setKukjin, peek, nextRound, freeCharge, denied, toggleItems, leaveRoom, returnToLobby,
     createRoom, onJoinClick, attemptAutoJoin, cancelAutoJoin, renderLobby, renderMultiLobby, renderRoom, copyText, _showSettle: showOnlineSettle,
+    kakaoInvite, shareInvite, openAdvanced, closeAdvanced, autoJoinCreate, showAutoJoinError, friendlyInviteError,
     lobbyFreeCharge, loadMoney, saveMoney, loadFree,
     _playEvent: handleEvent, _syncThreats: syncThreatBanners, _eatenSetCount: eatenSetCount,
     _state: O, _ML: ML, _NAME_KEY: NAME_KEY, _MONEY_KEY: MONEY_KEY, _FREE_KEY: FREE_KEY

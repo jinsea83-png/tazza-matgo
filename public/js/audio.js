@@ -281,3 +281,11 @@ const Sound = {
   }
 };
 Sound.loadSettings();
+
+/* 백그라운드·뒤로가기 시 소리 즉시 정지 (BGM 없음 · Web Audio 합성음/음성만 사용) */
+Sound.suspend = function () {
+  try { if (this.ctx && this.ctx.state === 'running') this.ctx.suspend(); } catch (e) { }
+  try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) { }
+};
+document.addEventListener('visibilitychange', () => { if (document.hidden) Sound.suspend(); });
+window.addEventListener('pagehide', () => { Sound.suspend(); });
