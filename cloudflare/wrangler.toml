@@ -15,8 +15,16 @@
 name = "tazza-matgo"
 main = "src/worker.js"
 compatibility_date = "2026-05-03"
-workers_dev = true
-preview_urls = true
+# workers.dev 서브도메인은 쓰지 않는다(커스텀 도메인 matgo.jinguni.com 으로만 서빙)
+workers_dev = false
+preview_urls = false
+
+# 커스텀 도메인 (jinguni.com 존은 같은 Cloudflare 계정 · 활성 상태)
+#   wrangler deploy 시 DNS 레코드(matgo.jinguni.com)와 인증서가 자동으로 만들어진다.
+#   ※ 루트(jinguni.com) · www 는 GitHub Pages — 건드리지 않는다.
+routes = [
+  { pattern = "matgo.jinguni.com", custom_domain = true }
+]
 
 # 정적 자산: 저장소의 public/ 폴더를 그대로 서빙 (../public 은 이 wrangler.toml 기준 상대 경로)
 [assets]
