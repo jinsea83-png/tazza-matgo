@@ -218,7 +218,7 @@ button:disabled{cursor:default}
 .opp-eaten{grid-area:eaten}
 
 /* ---- 바닥 · 더미 ---- */
-.board{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;gap:calc(var(--s)*1.5);padding-top:0}
+.board{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;gap:calc(var(--s)*1.5);padding-top:var(--bpad,0px)}
 .floor-wrap{display:flex;align-items:center;justify-content:center;padding:0;border-radius:calc(var(--s)*1.1);background:rgba(4,40,28,.28);border:calc(var(--s)*.15) dashed rgba(255,236,160,.6);box-shadow:inset 0 0 calc(var(--s)*1.4) rgba(0,0,0,.22)}
 .floor-grid{display:grid;justify-content:center;align-content:center;grid-template-columns:var(--fcols);grid-template-rows:var(--frows);gap:var(--fgap);padding:calc(var(--s)*.28) calc(var(--fstack) * 2 + var(--s)*.28) calc(var(--fstack) * 2) calc(var(--s)*.28)}
 .floor-slot{position:relative;width:var(--fw);height:var(--fh);border-radius:calc(var(--s)*.55)}

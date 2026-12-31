@@ -521,7 +521,11 @@ function layoutFloorVars(gi) {
   if (bw < 20 || bh < 20) return false;
   const s = unitS();
   // 내 차례 배너 자리는 항상 같은 높이로 예약 (배너 유무로 바닥이 출렁이지 않게)
-  const bPadT = Math.round(Math.min(34, Math.max(18, s * 2.05)));
+  // 배너 높이(s*1.9) + 아래 그림자(s*.16) + 여백까지 확보해 바닥 패 윗줄과 겹치지 않게 한다
+  const bPadT = Math.round(Math.min(42, Math.max(20, s * 2.6)));
+  // render()가 .game-inner 의 innerHTML 을 매번 새로 그려 .board 인라인 스타일이 사라지므로
+  // .game-inner 에 남는 CSS 변수(--bpad)로도 예약 높이를 유지한다(.board{padding-top:var(--bpad)}) 
+  gi.style.setProperty('--bpad', bPadT + 'px');
   board.style.paddingTop = bPadT + 'px';
   const wrapCS = getComputedStyle(wrap);
   const cols = isPortrait() ? 4 : 6, rows = FLOOR_SLOT_COUNT / cols;
